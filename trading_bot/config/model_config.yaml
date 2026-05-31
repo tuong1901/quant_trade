@@ -1,0 +1,152 @@
+# ============================================================
+# HỆ THỐNG DỰ ĐOÁN ĐẢO CHIỀU BTC - FILE CẤU HÌNH TẬP TRUNG
+# Tất cả các module bắt buộc đọc tham số từ file này.
+# Không được hardcode bất kỳ tham số nào trong mã nguồn logic.
+# ============================================================
+
+# Chiến lược huấn luyện:
+#   "expanding"              - Cửa sổ mở rộng cuốn chiếu (Cách 1)
+#   "fine_tune"              - Học kế thừa / Thích ứng hành vi gần nhất (Cách 2)
+#   "ensemble_multi_regime"  - Hợp nhất đa mô hình đa chế độ (Cách 3)
+#   "incremental"            - Huấn luyện ĐÚNG 1 LẦN (1 epoch) trên tháng cũ rồi test tháng mới (Cách 4)
+#   "full_train"             - Huấn luyện toàn bộ dữ liệu với Early Stopping (Cách 5)
+training_strategy: "full_train"
+
+# ----------------------------------------------------------
+# CẤU HÌNH DỮ LIỆU ĐẦU VÀO
+# ----------------------------------------------------------
+data:
+  # Đường dẫn đến file dữ liệu nến lịch sử (OHLCV định dạng CSV)
+  csv_path: "D:/download/quant_trade/data/m15/BTC_15m.csv"
+
+  # Cột thời gian trong file CSV
+  time_column: "time"
+
+  # Phạm vi nhìn lại lịch sử (số cây nến trong một cửa sổ trượt)
+  sequence_length: 1000
+
+  # Số tháng dữ liệu dùng để huấn luyện nền tảng ban đầu
+  base_train_months: 6
+
+  # Cửa sổ dự đoán cuốn chiếu - từng tháng một
+  predict_window_months: 1
+
+# ----------------------------------------------------------
+# CẤU HÌNH HÀM MẤT MÁT (LOSS FUNCTION)
+# ----------------------------------------------------------
+loss_function:
+  # Tham số gamma của Focal Loss (giảm trọng số mẫu dễ)
+  gamma: 2.0
+  
+  # Mức độ phạt (Penalty) khi mô hình bỏ lỡ tín hiệu trade (đoán 0 khi thực tế là 1 hoặc 2)
+  # Nếu bot vẫn nhát (không chịu trade), hãy tăng số này lên (ví dụ: 3.0, 5.0)
+  # Nếu bot trade quá liều (false positive nhiều), hãy giảm số này xuống (ví dụ: 1.0, 0.5)
+  penalty_weight: 2.0
+
+# ----------------------------------------------------------
+# CẤU HÌNH KIẾN TRÚC MẠNG LAI TCN-LSTM
+# ----------------------------------------------------------
+model:
+  # Số lớp đặc trưng đầu vào (sẽ được tự động xác định từ FeatureCalculator)
+  # Giá trị này chỉ mang tính tham chiếu, không nên hardcode
+  num_features: null  # Sẽ được tự động ghi lại sau lần chạy đầu tiên
+
+  # Số lớp đầu ra - tương ứng với 3 nhãn: 0 (thường), 1 (đáy), 2 (đỉnh)
+  num_classes: 3
+
+  # --- Cấu hình tầng TCN ---
+  tcn:
+    # Danh sách số kênh tích chập qua từng tầng TCN
+    # Mỗi phần tử = số bộ lọc (filters) tại tầng tương ứng
+    num_channels: [32, 64, 128, 256]
+
+    # Kích thước kernel của tích chập nhân quả
+    kernel_size: 3
+
+    # Tỷ lệ dropout áp dụng sau mỗi khối TCN để chống overfitting
+    dropout: 0.2
+
+  # --- Cấu hình tầng LSTM ---
+  lstm:
+    # Số chiều của hidden state trong LSTM
+    hidden_dim: 64
+
+    # Số tầng LSTM xếp chồng
+    num_layers: 1
+
+    # Dropout giữa các tầng LSTM (chỉ áp dụng nếu num_layers > 1)
+    dropout: 0.0
+
+# ----------------------------------------------------------
+# CẤU HÌNH CHI TIẾT TỪNG CHIẾN LƯỢC HUẤN LUYỆN
+# ----------------------------------------------------------
+
+# Chế độ 1: Cửa sổ mở rộng (Expanding Window)
+expanding:
+  lr: 0.001           # Tốc độ học ban đầu
+  epochs: 10          # Số epoch huấn luyện cho mỗi tháng
+  batch_size: 32      # Kích thước batch
+
+# Chế độ 4: Incremental Learning (Huấn luyện 1 lần)
+incremental:
+  lr: 0.0005          # Tốc độ học cho việc cập nhật trọng số hàng tháng
+  epochs: 1           # BẮT BUỘC = 1 để tránh overfit vào tháng cũ
+  batch_size: 32
+
+# Chế độ 5: Full Train (Huấn luyện toàn bộ với Early Stopping)
+full_train:
+  lr: 0.001
+  epochs: 100         # Số epoch tối đa để học sâu
+  batch_size: 64
+  val_ratio: 0.15     # 15% thời gian cuối dùng làm Validation (chống leakage)
+  patience: 15        # Early Stopping: Dừng nếu 15 epoch không cải thiện Loss
+
+# Chế độ 2: Học kế thừa / Fine-tuning
+fine_tune:
+  # Số tháng gần nhất để lấy dữ liệu fine-tune
+  # (chỉ lấy hành vi thị trường ngắn hạn, tránh quên kiến thức cũ)
+  fine_tune_months: 3
+
+  lr_base: 0.001      # Tốc độ học cho huấn luyện base model ban đầu
+  epochs_base: 10     # Số epoch huấn luyện base model
+
+  # Tốc độ học rất nhỏ để tránh Catastrophic Forgetting khi fine-tune
+  lr_fine_tune: 0.0001
+  epochs_fine_tune: 5  # Ít epoch để không ghi đè hoàn toàn kiến thức cũ
+  batch_size: 32
+
+# Chế độ 3: Ensemble đa mô hình đa chế độ thị trường
+ensemble:
+  # Trọng số biểu quyết của Model A (xu hướng dài hạn - expanding)
+  long_term_weight: 0.5
+
+  # Trọng số biểu quyết của Model B (động lượng ngắn hạn - fine_tune)
+  short_term_weight: 0.5
+
+  # Thư mục lưu trọng số mô hình theo từng tháng
+  checkpoint_dir: "checkpoints"
+
+# ----------------------------------------------------------
+# CẤU HÌNH GẮN NHÃN (LABELING)
+# ----------------------------------------------------------
+labeling:
+  # Số cây nến nhìn trước/sau để xác định đỉnh/đáy cục bộ
+  # Một đáy cục bộ: close[i] là nhỏ nhất trong [i-order, i+order]
+  # Một đỉnh cục bộ: close[i] là lớn nhất trong [i-order, i+order]
+  order: 50
+
+# ----------------------------------------------------------
+# CẤU HÌNH LOGGING VÀ THIẾT BỊ
+# ----------------------------------------------------------
+system:
+  # Thiết bị tính toán: "auto" | "cpu" | "cuda" | "mps"
+  device: "auto"
+
+  # Seed ngẫu nhiên để đảm bảo tính tái lập (reproducibility)
+  random_seed: 42
+
+  # Số worker cho DataLoader
+  num_workers: 0
+
+  # Có in log chi tiết ra console không
+  verbose: true

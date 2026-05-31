@@ -1,0 +1,22 @@
+# ============================================================
+# REQUIREMENTS - Hệ thống TCN-LSTM dự đoán đảo chiều BTC
+# ============================================================
+# Cài đặt bằng lệnh:
+#   pip install -r requirements.txt
+# hoặc với uv:
+#   uv pip install -r requirements.txt
+
+# --- Deep Learning Framework ---
+torch>=2.0.0
+torchvision>=0.15.0
+
+# --- Xử lý dữ liệu ---
+numpy>=1.24.0
+pandas>=2.0.0
+scipy>=1.10.0          # Dùng cho argrelextrema (gắn nhãn đỉnh/đáy)
+
+# --- Cấu hình ---
+pyyaml>=6.0            # Đọc file model_config.yaml
+
+# --- Tiện ích ---
+tqdm>=4.65.0           # Progress bar (tùy chọn)
