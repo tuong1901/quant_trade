@@ -1,19 +1,52 @@
-# 📁 src/domain/features/
+# 📁 src/domain/features/ — Tính toán Đặc trưng & Gắn nhãn
 
-Thư mục này chịu trách nhiệm biến đổi dữ liệu nến thô (OHLCV) thành tập dữ liệu có thể đưa vào mô hình học máy.
+## Mục đích
+Xử lý dữ liệu OHLCV thô → tính chỉ báo kỹ thuật → gắn nhãn Direction (Hold/Long/Short) → tính Barrier Targets (alpha_up, alpha_down).
 
-## Các file trong thư mục
+---
 
-### `calculator.py`
-Chứa class **`FeatureCalculator`**.
+## 📄 Danh sách File
 
-#### Các hàm chính:
-- **`compute(df_raw)`**: Phương thức công khai duy nhất cần gọi từ bên ngoài. Nó tuần tự thực hiện: Làm sạch dữ liệu → Tính chỉ báo → Gắn nhãn → Xóa hàng NaN.
-- **`_clean_dataframe(df_raw)`**: Chuẩn hóa tên cột, parse thời gian, xử lý cột volume.
-- **`_compute_technical_indicators(df)`**: Tính toán 25+ features kỹ thuật (RSI, MACD, Bollinger Bands, ATR, v.v.). Hàm này có thể chứa thêm các hàm tính toán phụ trợ nhỏ gọn như `_compute_rsi`, `_compute_atr`.
-- **`_label_local_extrema(df)`**: Thuật toán gắn nhãn (Labeling Logic). Sử dụng `scipy.signal.argrelextrema` để tìm các đỉnh/đáy cục bộ dựa trên tham số `order` từ config. Tạo ra cột `target` (0: thường, 1: đáy, 2: đỉnh).
-- **`get_feature_columns(df)`**: Tiện ích trả về danh sách các cột là features (loại bỏ cột thời gian và target).
+### `calculator.py` — FeatureCalculator
 
-#### Liên kết với các module khác:
-- Class này được khởi tạo và sử dụng ngay tại `main.py`.
-- Đầu ra của nó là một DataFrame sạch, sẵn sàng truyền vào `TradingDataset` (thuộc tầng `infrastructure`).
+| Phương thức | Mục đích | Output |
+|---|---|---|
+| `__init__()` | Khởi tạo với `labeling_order`, `tp_atr_multiplier`, `sl_atr_multiplier`, `min/max_barrier_pct` | — |
+| `compute(df_raw)` | **Pipeline chính**: clean → indicators → labels → barriers → dropna | DataFrame sạch |
+| `get_feature_columns(df)` | Trả về danh sách cột feature (loại trừ time, target, barrier_up, barrier_down) | `list[str]` |
+| `_clean_dataframe()` | Chuẩn hóa tên cột, parse datetime, ép kiểu số | DataFrame |
+| `_compute_technical_indicators()` | Tính 25+ chỉ báo kỹ thuật (RSI, MACD, BB, ATR, Stochastic, CCI, ROC, ...) | DataFrame + cột mới |
+| `_compute_rsi()` | RSI 14 kỳ theo Wilder's Smoothing | Series [0, 1] |
+| `_compute_atr()` | ATR 14 kỳ (True Range trung bình) | Series |
+| `_label_local_extrema()` | Gắn nhãn Direction bằng `scipy.signal.argrelextrema` | Cột `target` (0/1/2) |
+| `_compute_barrier_targets()` | **MỚI** — Tính alpha_up, alpha_down dựa trên ATR chuẩn hóa | Cột `barrier_up`, `barrier_down` |
+
+**Công thức Barrier Targets**:
+```
+ATR_norm = ATR_14 / close
+barrier_up   = clip(tp_atr_multiplier × ATR_norm, min_pct, max_pct)
+barrier_down = clip(sl_atr_multiplier × ATR_norm, min_pct, max_pct)
+```
+
+**Output columns (cột mới thêm)**:
+| Cột | Kiểu | Ý nghĩa |
+|---|---|---|
+| `target` | int (0/1/2) | 0=Hold, 1=Long (đáy cục bộ), 2=Short (đỉnh cục bộ) |
+| `barrier_up` | float | alpha_up: chiều rộng TP (% so với giá) |
+| `barrier_down` | float | alpha_down: chiều rộng SL (% so với giá) |
+
+---
+
+### `__init__.py`
+Export: `FeatureCalculator`
+
+---
+
+## 🔗 Liên kết với các module khác
+
+| Module | Vai trò |
+|---|---|
+| `config/model_config.yaml` | Cung cấp `labeling.order` và `barrier_label.*` |
+| `main.py` | Gọi `FeatureCalculator(...)` và `compute()` |
+| `src/infrastructure/dataset.py` | Nhận DataFrame đã xử lý, đọc cột `target`, `barrier_up`, `barrier_down` |
+| `src/domain/models/tcn_lstm.py` | Cần `num_features` = `len(get_feature_columns(df))` |

@@ -1,18 +1,65 @@
-# 📁 src/domain/models/
+# 📁 src/domain/models/ — Kiến trúc Mô hình & Hàm Loss
 
-Thư mục này chứa định nghĩa toán học và cấu trúc của mạng nơ-ron nhân tạo bằng PyTorch.
+## Mục đích
+Chứa kiến trúc mạng neural (Multi-Task TCN-LSTM) và hàm mất mát kết hợp cho bài toán dự đoán đảo chiều BTC.
 
-## Các file trong thư mục
+---
 
-### `tcn_lstm.py`
-Chứa các class định nghĩa mạng lai TCN-LSTM.
+## 📄 Danh sách File
 
-#### Các class & hàm chính:
-- **`Chomp1d`**: Hàm cắt (trim) tensor đầu ra để đảm bảo tính **Nhân quả (Causal)**. Nó loại bỏ các padding dư thừa ở cuối chuỗi thời gian, giúp mô hình không "nhìn thấy" dữ liệu tương lai.
-- **`TemporalBlock`**: Một khối xây dựng cơ bản của TCN, bao gồm 2 lớp tích chập giãn nở (Dilated Causal Convolutions) kết hợp kết nối dư (Residual connection).
-- **`TCNEncoder`**: Xếp chồng nhiều `TemporalBlock` với hệ số giãn nở (dilation) tăng dần theo lũy thừa 2 (1, 2, 4, 8...). Mục đích là tăng Vùng nhìn (Receptive Field) bao phủ trọn vẹn cửa sổ dữ liệu (ví dụ 1000 nến).
-- **`TCNLSTMModel`**: Lớp mô hình chính, kết nối `TCNEncoder` → `LSTM` → `Dropout` → `Linear`. Nó có hàm `forward` để trả về Logits và hàm `predict_proba` để trả về xác suất (Softmax).
-- **`build_model_from_config(cfg, num_features)`**: Factory function (Hàm nhà máy). Đọc cấu hình từ YAML dict và tự động khởi tạo kiến trúc mạng phù hợp mà không cần gọi trực tiếp hàm tạo.
+### `tcn_lstm.py` — Kiến trúc Multi-Task TCN-LSTM
 
-#### Liên kết với các module khác:
-- Được gọi trực tiếp bởi `train_pipeline.py` (tầng `application`) để khởi tạo mô hình trước khi huấn luyện hoặc dự đoán.
+**Kiến trúc**: Shared Backbone (TCN + LSTM) → 2 Task Heads
+
+| Class / Hàm | Mục đích | Liên kết |
+|---|---|---|
+| `Chomp1d` | Cắt padding cuối chuỗi để đảm bảo tính nhân quả (causal) | Dùng trong `TemporalBlock` |
+| `TemporalBlock` | Khối TCN: 2 lớp Conv1d giãn nở + kết nối dư (Residual) | Xếp chồng trong `TCNEncoder` |
+| `TCNEncoder` | Mạng TCN đầy đủ — Shared Backbone phần 1 | Trích xuất đặc trưng cục bộ → LSTM |
+| `MultiTaskTCNLSTM` | **Model chính** — MTL với Direction Head & Barrier Head | Nhận config từ `model_config.yaml` |
+| `build_model_from_config()` | Factory: tạo model từ dict config YAML | Gọi bởi `train_pipeline.py` |
+| `TCNLSTMModel` | Alias tương thích ngược = `MultiTaskTCNLSTM` | Dùng khi code cũ import tên cũ |
+
+**Forward Output** (`MultiTaskTCNLSTM.forward()`):
+```python
+{
+    'direction_logits': Tensor [B, 3],   # 0=Hold, 1=Long, 2=Short (chưa Softmax)
+    'barrier_pred':     Tensor [B, 2],   # [alpha_up, alpha_down] (đã Softplus, >0)
+}
+```
+
+**Mapping lệnh thực tế** (`predict_signal()`):
+- `direction=1` + `confidence ≥ threshold` → **LONG**: TP = price*(1+α_up), SL = price*(1-α_down)
+- `direction=2` + `confidence ≥ threshold` → **SHORT**: TP = price*(1-α_up), SL = price*(1+α_down)
+- Còn lại → **HOLD**: không vào lệnh
+
+---
+
+### `loss.py` — Hàm Mất Mát Multi-Task
+
+| Class / Hàm | Mục đích | Liên kết |
+|---|---|---|
+| `TradingObjectiveLoss` | Focal Loss + False Negative Penalty cho Direction Head | Dùng trong `MultiTaskTradingLoss` |
+| `MultiTaskTradingLoss` | **Loss chính** — kết hợp Direction Loss + Barrier Loss (Huber) | Gọi bởi `train_pipeline.py` |
+| `MultiTaskTradingLoss.from_config()` | Classmethod: khởi tạo từ dict config | Đọc `loss_function.*` và `multi_task.*` |
+
+**Công thức tổng hợp**:
+```
+total_loss = w_dir × (Focal + FN_Penalty) + w_bar × HuberLoss(barrier_pred, barrier_target)
+```
+
+---
+
+### `__init__.py`
+Export: `MultiTaskTCNLSTM`, `build_model_from_config`
+
+---
+
+## 🔗 Liên kết với các module khác
+
+| Module | Vai trò |
+|---|---|
+| `config/model_config.yaml` | Cung cấp tham số kiến trúc (TCN channels, LSTM hidden, head dims) |
+| `src/domain/features/calculator.py` | Cung cấp `num_features` (số cột đặc trưng đầu vào) |
+| `src/infrastructure/dataset.py` | Cung cấp batch `(X, y_dir, y_barrier)` cho training |
+| `src/application/train_pipeline.py` | Gọi `build_model_from_config()` và `MultiTaskTradingLoss` |

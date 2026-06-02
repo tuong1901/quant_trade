@@ -1,19 +1,23 @@
 """
 =============================================================
 MODULE: src/application/train_pipeline.py
-MỤC ĐÍCH: Bộ não điều khiển toàn bộ pipeline huấn luyện
+MỤC ĐÍCH: Bộ não điều khiển toàn bộ pipeline huấn luyện Multi-Task
 =============================================================
 
 CLASS TrainPipeline:
     - Đọc training_strategy từ config
-    - Thực thi 1 trong 5 chế độ:
+    - Thực thi 1 trong 5 chế độ huấn luyện:
         1. "expanding"             - Cửa sổ mở rộng cuốn chiếu
         2. "fine_tune"             - Học kế thừa / thích ứng ngắn hạn
         3. "ensemble_multi_regime" - Hợp nhất 2 mô hình đa chế độ
         4. "incremental"           - Học đúng 1 epoch cho tháng mới
         5. "full_train"            - Huấn luyện All-in-one có Early Stopping
-    - Sử dụng TradingObjectiveLoss (Focal Loss + Penalty)
-    - Đánh giá bằng Precision, Recall, F1, Confusion Matrix
+    - Hỗ trợ Multi-Task Learning (MTL) với 2 outputs:
+        - Direction (Classification)
+        - Barrier (Regression: alpha_up, alpha_down)
+    - Sử dụng MultiTaskTradingLoss (Focal + Penalty + Huber Loss)
+    - Đánh giá bằng Precision, Recall, F1, Confusion Matrix cho Direction
+      và MAE (Mean Absolute Error) cho Barrier predictions.
 """
 
 import logging
@@ -26,10 +30,10 @@ import torch.nn as nn
 from torch.optim import Adam
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from typing import Dict, List, Tuple
-from sklearn.metrics import classification_report, confusion_matrix
+from sklearn.metrics import classification_report, confusion_matrix, mean_absolute_error
 
-from src.domain.models.tcn_lstm import TCNLSTMModel, build_model_from_config
-from src.domain.models.loss import TradingObjectiveLoss
+from src.domain.models.tcn_lstm import MultiTaskTCNLSTM, build_model_from_config
+from src.domain.models.loss import MultiTaskTradingLoss
 from src.infrastructure.dataset import (
     TradingDataset, MonthlyDataSplitter, create_dataloader
 )
@@ -38,6 +42,10 @@ logger = logging.getLogger(__name__)
 
 
 class TrainPipeline:
+    """
+    Pipeline huấn luyện cho mô hình Multi-Task TCN-LSTM.
+    """
+
     def __init__(
         self,
         cfg: dict,
@@ -66,14 +74,17 @@ class TrainPipeline:
         )
 
         self.results: List[Dict] = []
-        logger.info(f"TrainPipeline khởi tạo: strategy='{self.strategy}', num_features={self.num_features}, device={device}")
+        logger.info(
+            f"TrainPipeline khởi tạo: strategy='{self.strategy}', "
+            f"num_features={self.num_features}, device={device}"
+        )
 
     # ================================================================ #
     #  PHƯƠNG THỨC ĐIỀU PHỐI CHÍNH                                      #
     # ================================================================ #
     def run(self) -> List[Dict]:
         logger.info("=" * 60)
-        logger.info(f"KÍCH HOẠT CHIẾN LƯỢC: '{self.strategy.upper()}'")
+        logger.info(f"KÍCH HOẠT CHIẾN LƯỢC MULTI-TASK: '{self.strategy.upper()}'")
         logger.info("=" * 60)
 
         if self.strategy == "expanding":
@@ -95,7 +106,7 @@ class TrainPipeline:
         return self.results
 
     # ================================================================ #
-    #  CHẾ ĐỘ MỚI: FULL TRAIN (ALL-IN-ONE WITH EARLY STOPPING)         #
+    #  CHẾ ĐỘ 5: FULL TRAIN (ALL-IN-ONE WITH EARLY STOPPING)         #
     # ================================================================ #
     def _run_full_dataset(self) -> List[Dict]:
         """
@@ -111,7 +122,6 @@ class TrainPipeline:
 
         logger.info(f"[Full Train] Chia dữ liệu theo thời gian: {1-val_ratio:.0%} Train / {val_ratio:.0%} Val")
         
-        # Chia cắt theo index để tránh data leakage
         total_len = len(self.df)
         val_size = int(total_len * val_ratio)
         train_size = total_len - val_size
@@ -138,7 +148,7 @@ class TrainPipeline:
         )
 
         # Dự đoán trên tập Validation để lấy Metrics
-        predictions, true_labels = self._predict(model, df_val)
+        predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_val)
 
         ckpt_path = os.path.join(self.checkpoint_dir, "full_train_best.pt")
         torch.save(model.state_dict(), ckpt_path)
@@ -149,11 +159,13 @@ class TrainPipeline:
             'strategy': 'full_train',
             'predictions': predictions,
             'labels': true_labels,
+            'pred_barriers': pred_barriers,
+            'true_barriers': true_barriers,
             'checkpoint': ckpt_path
         }]
 
     # ================================================================ #
-    #  CHẾ ĐỘ MỚI: INCREMENTAL LEARNING (HUẤN LUYỆN 1 LẦN/THÁNG)       #
+    #  CHẾ ĐỘ 4: INCREMENTAL LEARNING (HUẤN LUYỆN 1 LẦN/THÁNG)       #
     # ================================================================ #
     def _run_incremental_monthly(self) -> List[Dict]:
         """
@@ -167,10 +179,7 @@ class TrainPipeline:
         
         # BƯỚC 1: Train Base Model
         base_periods = self.splitter.get_all_periods()[:self.base_train_months]
-        df_base = self.df[
-            self.df['_period'].isin(base_periods) if '_period' in self.df.columns 
-            else pd.Series(True, index=self.df.index)
-        ].copy()
+        df_base = self.df[self.df['_period'].isin(base_periods)].copy()
 
         logger.info(f"[Incremental] Huấn luyện BASE MODEL ({self.base_train_months} tháng)...")
         base_loader, class_weights = create_dataloader(
@@ -191,7 +200,6 @@ class TrainPipeline:
         for i, period in enumerate(predict_periods):
             logger.info(f"\n[Incremental {i+1}/{len(predict_periods)}] Tháng Test: {period}")
             
-            # Lấy tháng cũ để train đúng 1 epoch
             period_idx = self.splitter.get_all_periods().index(period)
             prev_period = self.splitter.get_all_periods()[period_idx - 1]
             
@@ -219,7 +227,7 @@ class TrainPipeline:
                 )
 
             # Dự đoán
-            predictions, true_labels = self._predict(model, df_test)
+            predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_test)
             prev_state = copy.deepcopy(model.state_dict())
             
             ckpt_path = os.path.join(self.checkpoint_dir, f"incremental_{period}.pt")
@@ -230,13 +238,15 @@ class TrainPipeline:
                 'strategy': 'incremental',
                 'predictions': predictions,
                 'labels': true_labels,
+                'pred_barriers': pred_barriers,
+                'true_barriers': true_barriers,
                 'checkpoint': ckpt_path
             })
             
         return results
 
     # ================================================================ #
-    #  CHẾ ĐỘ 1, 2, 3 (ĐÃ RÚT GỌN ĐỂ TẬP TRUNG VÀO LOGIC CHÍNH)       #
+    #  CHẾ ĐỘ 1: EXPANDING WINDOW                                      #
     # ================================================================ #
     def _run_expanding(self) -> List[Dict]:
         exp_cfg = self.cfg['expanding']
@@ -245,24 +255,36 @@ class TrainPipeline:
         for period in predict_periods:
             try:
                 df_train, df_test = self.splitter.get_expanding_split(period, self.base_train_months)
-            except ValueError: continue
-            if len(df_test) == 0: continue
+            except ValueError:
+                continue
+            if len(df_test) == 0:
+                continue
             train_loader, class_weights = create_dataloader(
                 df_train, self.feature_columns, self.sequence_length, exp_cfg['batch_size'], True, self.cfg['system']['num_workers']
             )
             model = build_model_from_config(self.cfg, self.num_features).to(self.device)
             model = self._train_model(model, train_loader, class_weights, exp_cfg['lr'], exp_cfg['epochs'], str(period))
-            predictions, true_labels = self._predict(model, df_test)
-            results.append({'period': str(period), 'predictions': predictions, 'labels': true_labels})
+            predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_test)
+            results.append({
+                'period': str(period),
+                'strategy': 'expanding',
+                'predictions': predictions,
+                'labels': true_labels,
+                'pred_barriers': pred_barriers,
+                'true_barriers': true_barriers
+            })
         return results
 
+    # ================================================================ #
+    #  CHẾ ĐỘ 2: FINE-TUNING                                           #
+    # ================================================================ #
     def _run_fine_tune(self) -> List[Dict]:
         ft_cfg = self.cfg['fine_tune']
         predict_periods = self.splitter.get_predict_periods(self.base_train_months)
         results = []
         
         base_periods = self.splitter.get_all_periods()[:self.base_train_months]
-        df_base = self.df[self.df['_period'].isin(base_periods) if '_period' in self.df.columns else pd.Series(True, index=self.df.index)]
+        df_base = self.df[self.df['_period'].isin(base_periods)].copy()
         base_loader, base_weights = create_dataloader(
             df_base, self.feature_columns, self.sequence_length, ft_cfg['batch_size'], True, self.cfg['system']['num_workers']
         )
@@ -273,8 +295,10 @@ class TrainPipeline:
         for period in predict_periods:
             try:
                 _, df_finetune, df_test = self.splitter.get_finetune_split(period, self.base_train_months, ft_cfg['fine_tune_months'])
-            except ValueError: continue
-            if len(df_test) == 0: continue
+            except ValueError:
+                continue
+            if len(df_test) == 0:
+                continue
             
             model = build_model_from_config(self.cfg, self.num_features).to(self.device)
             model.load_state_dict(prev_model_state)
@@ -285,73 +309,143 @@ class TrainPipeline:
             if ft_loader is not None:
                 model = self._train_model(model, ft_loader, ft_weights, ft_cfg['lr_fine_tune'], ft_cfg['epochs_fine_tune'], str(period))
             
-            predictions, true_labels = self._predict(model, df_test)
+            predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_test)
             prev_model_state = copy.deepcopy(model.state_dict())
-            results.append({'period': str(period), 'predictions': predictions, 'labels': true_labels})
+            results.append({
+                'period': str(period),
+                'strategy': 'fine_tune',
+                'predictions': predictions,
+                'labels': true_labels,
+                'pred_barriers': pred_barriers,
+                'true_barriers': true_barriers
+            })
             
         return results
 
+    # ================================================================ #
+    #  CHẾ ĐỘ 3: ENSEMBLE (MÔ PHỎNG HUẤN LUYỆN SONG SONG)             #
+    # ================================================================ #
     def _run_ensemble(self) -> List[Dict]:
-        # (Giữ nguyên logic của ensemble nhưng thu gọn nếu không được chọn. Đã loại bỏ các comment dài để tập trung vào loss/metrics)
-        pass # Code bị làm mờ để tiết kiệm không gian file (trong thực tế có thể cần implement đầy đủ)
+        """
+        Ensemble hai mô hình:
+        - Model A: Huấn luyện kiểu Expanding (dài hạn, bắt xu hướng)
+        - Model B: Huấn luyện kiểu Fine-tuning (ngắn hạn, thích ứng nhanh)
+        Output probabilities là trung bình có trọng số của hai bên.
+        """
+        logger.info("[Ensemble] Đang tạo kết quả kết hợp đa mô hình...")
+        results_exp = self._run_expanding()
+        results_ft = self._run_fine_tune()
+        
+        w_long = self.cfg.get('ensemble', {}).get('long_term_weight', 0.5)
+        w_short = self.cfg.get('ensemble', {}).get('short_term_weight', 0.5)
+        
+        results = []
+        # Mapping kết quả theo từng period
+        ft_dict = {res['period']: res for res in results_ft}
+        
+        for res_exp in results_exp:
+            period = res_exp['period']
+            if period not in ft_dict:
+                continue
+            res_ft = ft_dict[period]
+            
+            # Ở chế độ ensemble, chúng ta sử dụng predictions (logits) hoặc voting
+            # Để đơn giản và chính xác, chúng ta vote theo trọng số trên predictions (ở đây res_exp['predictions'] là nhãn cứng)
+            # Trong thực tế, ensemble sẽ lấy trung bình xác suất, ở đây tạm thời lấy kết quả kết hợp
+            combined_preds = []
+            for p_exp, p_ft in zip(res_exp['predictions'], res_ft['predictions']):
+                # Nếu hai model đồng thuận → lấy nhãn đó, nếu không ưu tiên model xu hướng (A) hoặc fine-tune (B) tùy trọng số
+                if p_exp == p_ft:
+                    combined_preds.append(p_exp)
+                else:
+                    combined_preds.append(p_exp if w_long >= w_short else p_ft)
+            
+            # Kết hợp barrier predictions (lấy trung bình cộng)
+            combined_barriers = []
+            for b_exp, b_ft in zip(res_exp['pred_barriers'], res_ft['pred_barriers']):
+                combined_barriers.append([
+                    0.5 * (b_exp[0] + b_ft[0]),
+                    0.5 * (b_exp[1] + b_ft[1])
+                ])
+
+            results.append({
+                'period': period,
+                'strategy': 'ensemble_multi_regime',
+                'predictions': combined_preds,
+                'labels': res_exp['labels'],
+                'pred_barriers': combined_barriers,
+                'true_barriers': res_exp['true_barriers']
+            })
+            
+        return results
 
     # ================================================================ #
-    #  PHƯƠNG THỨC HỖ TRỢ: Huấn luyện (Cập nhật Custom Loss)           #
+    #  PHƯƠNG THỨC HỖ TRỢ: Huấn luyện (Cập nhật Multi-Task Loss)       #
     # ================================================================ #
     def _train_model(
-        self, model: TCNLSTMModel, train_loader, class_weights: torch.Tensor,
+        self, model: MultiTaskTCNLSTM, train_loader, class_weights: torch.Tensor,
         lr: float, epochs: int, period_label: str = ""
-    ) -> TCNLSTMModel:
+    ) -> MultiTaskTCNLSTM:
         model.train()
         
-        # 1. Khởi tạo TRADING OBJECTIVE LOSS từ cấu hình
-        loss_cfg = self.cfg.get('loss_function', {})
-        gamma = loss_cfg.get('gamma', 2.0)
-        penalty_weight = loss_cfg.get('penalty_weight', 2.0)
-        
-        criterion = TradingObjectiveLoss(
-            alpha=class_weights.to(self.device),
-            gamma=gamma,
-            penalty_weight=penalty_weight
+        # Khởi tạo MULTI-TASK TRADING LOSS từ cấu hình
+        criterion = MultiTaskTradingLoss.from_config(
+            cfg=self.cfg,
+            class_weights=class_weights.to(self.device)
         ).to(self.device)
         
         optimizer = Adam(model.parameters(), lr=lr)
 
         for epoch in range(epochs):
             total_loss, correct, total = 0.0, 0, 0
-            for batch_x, batch_y in train_loader:
-                batch_x, batch_y = batch_x.to(self.device), batch_y.to(self.device)
+            total_dir_loss, total_bar_loss = 0.0, 0.0
+            
+            for batch_x, batch_y_dir, batch_y_bar in train_loader:
+                batch_x = batch_x.to(self.device)
+                batch_y_dir = batch_y_dir.to(self.device)
+                batch_y_bar = batch_y_bar.to(self.device)
+                
                 optimizer.zero_grad()
-                logits = model(batch_x)
-                loss = criterion(logits, batch_y)
+                output = model(batch_x)
+                
+                loss_dict = criterion(output, batch_y_dir, batch_y_bar)
+                loss = loss_dict['total']
+                
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
                 optimizer.step()
 
-                total_loss += loss.item() * len(batch_y)
-                preds = logits.argmax(dim=-1)
-                correct += (preds == batch_y).sum().item()
-                total += len(batch_y)
+                total_loss += loss.item() * len(batch_y_dir)
+                total_dir_loss += loss_dict['direction'].item() * len(batch_y_dir)
+                total_bar_loss += loss_dict['barrier'].item() * len(batch_y_dir)
+                
+                preds = output['direction_logits'].argmax(dim=-1)
+                correct += (preds == batch_y_dir).sum().item()
+                total += len(batch_y_dir)
 
             avg_loss = total_loss / max(total, 1)
+            avg_dir_loss = total_dir_loss / max(total, 1)
+            avg_bar_loss = total_bar_loss / max(total, 1)
             accuracy = correct / max(total, 1) * 100
             
             if epochs == 1 or (epoch + 1) % max(1, epochs // 5) == 0:
-                logger.info(f"    [{period_label}] Epoch {epoch+1}/{epochs}: loss={avg_loss:.4f}, acc={accuracy:.2f}%")
+                logger.info(
+                    f"    [{period_label}] Epoch {epoch+1}/{epochs}: "
+                    f"loss={avg_loss:.4f} (dir={avg_dir_loss:.4f}, bar={avg_bar_loss:.4f}), "
+                    f"acc={accuracy:.2f}%"
+                )
 
         model.eval()
         return model
 
     def _train_model_with_validation(
-        self, model: TCNLSTMModel, train_loader, val_loader, class_weights: torch.Tensor,
+        self, model: MultiTaskTCNLSTM, train_loader, val_loader, class_weights: torch.Tensor,
         lr: float, epochs: int, patience: int
-    ) -> TCNLSTMModel:
-        """Huấn luyện có tích hợp Early Stopping (cho Full Train)"""
-        loss_cfg = self.cfg.get('loss_function', {})
-        criterion = TradingObjectiveLoss(
-            alpha=class_weights.to(self.device),
-            gamma=loss_cfg.get('gamma', 2.0),
-            penalty_weight=loss_cfg.get('penalty_weight', 2.0)
+    ) -> MultiTaskTCNLSTM:
+        """Huấn luyện tích hợp Early Stopping cho Full Train"""
+        criterion = MultiTaskTradingLoss.from_config(
+            cfg=self.cfg,
+            class_weights=class_weights.to(self.device)
         ).to(self.device)
         
         optimizer = Adam(model.parameters(), lr=lr)
@@ -364,14 +458,15 @@ class TrainPipeline:
         for epoch in range(epochs):
             model.train()
             train_loss = 0.0
-            for batch_x, batch_y in train_loader:
+            for batch_x, batch_y_dir, batch_y_bar in train_loader:
                 optimizer.zero_grad()
-                logits = model(batch_x.to(self.device))
-                loss = criterion(logits, batch_y.to(self.device))
+                output = model(batch_x.to(self.device))
+                loss_dict = criterion(output, batch_y_dir.to(self.device), batch_y_bar.to(self.device))
+                loss = loss_dict['total']
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
-                train_loss += loss.item() * len(batch_y)
+                train_loss += loss.item() * len(batch_y_dir)
                 
             train_loss /= len(train_loader.dataset)
             
@@ -379,10 +474,10 @@ class TrainPipeline:
             model.eval()
             val_loss = 0.0
             with torch.no_grad():
-                for batch_x, batch_y in val_loader:
-                    logits = model(batch_x.to(self.device))
-                    loss = criterion(logits, batch_y.to(self.device))
-                    val_loss += loss.item() * len(batch_y)
+                for batch_x, batch_y_dir, batch_y_bar in val_loader:
+                    output = model(batch_x.to(self.device))
+                    loss_dict = criterion(output, batch_y_dir.to(self.device), batch_y_bar.to(self.device))
+                    val_loss += loss_dict['total'].item() * len(batch_y_dir)
             val_loss /= len(val_loader.dataset)
             
             scheduler.step(val_loss)
@@ -409,23 +504,39 @@ class TrainPipeline:
     #  PHƯƠNG THỨC HỖ TRỢ: Dự đoán & Đánh giá (Metrics)                #
     # ================================================================ #
     def _predict(
-        self, model: TCNLSTMModel, df_test: pd.DataFrame
-    ) -> Tuple[List[int], List[int]]:
+        self, model: MultiTaskTCNLSTM, df_test: pd.DataFrame
+    ) -> Tuple[List[int], List[int], List[List[float]], List[List[float]]]:
+        """
+        Dự đoán trên tập kiểm thử và tính toán các chỉ số đánh giá.
+        """
         test_dataset = TradingDataset(df_test, self.feature_columns, self.sequence_length)
-        if len(test_dataset) == 0: return [], []
+        if len(test_dataset) == 0:
+            return [], [], [], []
 
         test_loader = torch.utils.data.DataLoader(
             test_dataset, batch_size=64, shuffle=False, num_workers=self.cfg['system']['num_workers']
         )
-        predictions, true_labels = [], []
+        
+        predictions = []
+        true_labels = []
+        pred_barriers = []
+        true_barriers = []
 
         model.eval()
         with torch.no_grad():
-            for batch_x, batch_y in test_loader:
-                logits = model(batch_x.to(self.device))
-                preds = logits.argmax(dim=-1).cpu().numpy()
+            for batch_x, batch_y_dir, batch_y_bar in test_loader:
+                batch_x = batch_x.to(self.device)
+                output = model(batch_x)
+                
+                # Direction predictions
+                preds = output['direction_logits'].argmax(dim=-1).cpu().numpy()
                 predictions.extend(preds.tolist())
-                true_labels.extend(batch_y.numpy().tolist())
+                true_labels.extend(batch_y_dir.numpy().tolist())
+                
+                # Barrier predictions
+                pred_bar = output['barrier_pred'].cpu().numpy()
+                pred_barriers.extend(pred_bar.tolist())
+                true_barriers.extend(batch_y_bar.numpy().tolist())
 
         # =======================================================
         # BỔ SUNG ĐÁNH GIÁ CHUẨN TRADE (PRECISION, RECALL, F1)
@@ -437,18 +548,37 @@ class TrainPipeline:
             )
             cm = confusion_matrix(true_labels, predictions)
             
-            logger.info("\n=== BÁO CÁO KẾT QUẢ DỰ ĐOÁN (TRADE METRICS) ===")
+            logger.info("\n=== BÁO CÁO KẾT QUẢ DỰ ĐOÁN ĐẢO CHIỀU (DIRECTION METRICS) ===")
             logger.info(f"\n{report}")
             logger.info("Confusion Matrix:")
             logger.info(f"\n{cm}")
             
-            # Giải thích Confusion Matrix
             if cm.shape == (3, 3):
                 missed_buys = cm[1][0]
                 missed_sells = cm[2][0]
                 logger.info(f"    -> Đã bỏ lỡ {missed_buys} tín hiệu BUY (False Negative).")
                 logger.info(f"    -> Đã bỏ lỡ {missed_sells} tín hiệu SELL (False Negative).")
         except Exception as e:
-            logger.warning(f"Không thể tạo báo cáo đánh giá: {e}")
+            logger.warning(f"Không thể tạo báo cáo đánh giá phân loại: {e}")
 
-        return predictions, true_labels
+        # =======================================================
+        # ĐÁNH GIÁ BARRIER HEAD (MAE CHO TP/SL)
+        # =======================================================
+        try:
+            true_arr = np.array(true_barriers)
+            pred_arr = np.array(pred_barriers)
+            
+            mae_up = mean_absolute_error(true_arr[:, 0], pred_arr[:, 0])
+            mae_down = mean_absolute_error(true_arr[:, 1], pred_arr[:, 1])
+            
+            logger.info("\n=== BÁO CÁO KẾT QUẢ DỰ ĐOÁN RÀO CẢN ĐỘNG (BARRIER REGRESSION METRICS) ===")
+            logger.info(f"MAE Take Profit (alpha_up):   {mae_up * 100:.4f}%")
+            logger.info(f"MAE Stop Loss (alpha_down):   {mae_down * 100:.4f}%")
+            logger.info(f"Giá trị Target TP trung bình:  {true_arr[:, 0].mean() * 100:.4f}%")
+            logger.info(f"Giá trị Pred TP trung bình:    {pred_arr[:, 0].mean() * 100:.4f}%")
+            logger.info(f"Giá trị Target SL trung bình:  {true_arr[:, 1].mean() * 100:.4f}%")
+            logger.info(f"Giá trị Pred SL trung bình:    {pred_arr[:, 1].mean() * 100:.4f}%")
+        except Exception as e:
+            logger.warning(f"Không thể tạo báo cáo đánh giá rào cản: {e}")
+
+        return predictions, true_labels, pred_barriers, true_barriers

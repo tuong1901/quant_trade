@@ -3,6 +3,12 @@
 # Tất cả các module bắt buộc đọc tham số từ file này.
 # Không được hardcode bất kỳ tham số nào trong mã nguồn logic.
 # ============================================================
+#
+# KIẾN TRÚC: Multi-Task Learning (MTL)
+#   Shared Backbone: TCN + LSTM
+#   Direction Head:  phân loại 3 lớp (0=Hold, 1=Long, 2=Short)
+#   Barrier Head:    hồi quy 2 giá trị (alpha_up=TP, alpha_down=SL)
+# ============================================================
 
 # Chiến lược huấn luyện:
 #   "expanding"              - Cửa sổ mở rộng cuốn chiếu (Cách 1)
@@ -44,6 +50,44 @@ loss_function:
   penalty_weight: 2.0
 
 # ----------------------------------------------------------
+# CẤU HÌNH MULTI-TASK LEARNING
+# ----------------------------------------------------------
+multi_task:
+  # Trọng số của Direction Loss (Cross Entropy / Focal Loss)
+  # Tăng nếu muốn model tập trung vào phân loại đúng hướng
+  direction_loss_weight: 1.0
+
+  # Trọng số của Barrier Loss (Huber Loss cho alpha_up & alpha_down)
+  # Tăng nếu muốn model dự đoán TP/SL chính xác hơn
+  # Giảm nếu direction accuracy là ưu tiên cao hơn
+  barrier_loss_weight: 0.5
+
+  # Ngưỡng confidence tối thiểu để vào lệnh khi inference
+  # softmax(direction_logits).max() >= confidence_threshold → vào lệnh
+  confidence_threshold: 0.55
+
+# ----------------------------------------------------------
+# CẤU HÌNH GẮN NHÃN TRIPLE BARRIER
+# ----------------------------------------------------------
+barrier_label:
+  # Chiều rộng Take Profit tính theo bội số ATR
+  # TP = close * (1 + tp_atr_multiplier * ATR_norm)
+  tp_atr_multiplier: 2.0
+
+  # Chiều rộng Stop Loss tính theo bội số ATR
+  # SL = close * (1 - sl_atr_multiplier * ATR_norm)
+  sl_atr_multiplier: 1.0
+
+  # Thời gian tối đa giữ lệnh (số nến) trước khi đóng lệnh bắt buộc
+  max_holding_period: 100
+
+  # % ATR tối thiểu để đảm bảo rào cản không quá hẹp (tránh noise)
+  min_barrier_pct: 0.003   # 0.3%
+
+  # % ATR tối đa để tránh rào cản quá rộng (không thực tế)
+  max_barrier_pct: 0.10    # 10%
+
+# ----------------------------------------------------------
 # CẤU HÌNH KIẾN TRÚC MẠNG LAI TCN-LSTM
 # ----------------------------------------------------------
 model:
@@ -51,10 +95,10 @@ model:
   # Giá trị này chỉ mang tính tham chiếu, không nên hardcode
   num_features: null  # Sẽ được tự động ghi lại sau lần chạy đầu tiên
 
-  # Số lớp đầu ra - tương ứng với 3 nhãn: 0 (thường), 1 (đáy), 2 (đỉnh)
+  # Số lớp đầu ra - tương ứng với 3 nhãn: 0 (Hold), 1 (Long), 2 (Short)
   num_classes: 3
 
-  # --- Cấu hình tầng TCN ---
+  # --- Cấu hình tầng TCN (Shared Backbone) ---
   tcn:
     # Danh sách số kênh tích chập qua từng tầng TCN
     # Mỗi phần tử = số bộ lọc (filters) tại tầng tương ứng
@@ -66,7 +110,7 @@ model:
     # Tỷ lệ dropout áp dụng sau mỗi khối TCN để chống overfitting
     dropout: 0.2
 
-  # --- Cấu hình tầng LSTM ---
+  # --- Cấu hình tầng LSTM (Shared Backbone) ---
   lstm:
     # Số chiều của hidden state trong LSTM
     hidden_dim: 64
@@ -76,6 +120,22 @@ model:
 
     # Dropout giữa các tầng LSTM (chỉ áp dụng nếu num_layers > 1)
     dropout: 0.0
+
+  # --- Cấu hình Direction Head (Classification) ---
+  direction_head:
+    # Số chiều hidden layer trước khi phân loại
+    hidden_dim: 128
+
+    # Dropout trước lớp output
+    dropout: 0.3
+
+  # --- Cấu hình Barrier Head (Regression) ---
+  barrier_head:
+    # Số chiều hidden layer trước khi hồi quy
+    hidden_dim: 64
+
+    # Dropout trước lớp output
+    dropout: 0.2
 
 # ----------------------------------------------------------
 # CẤU HÌNH CHI TIẾT TỪNG CHIẾN LƯỢC HUẤN LUYỆN
@@ -127,12 +187,14 @@ ensemble:
   checkpoint_dir: "checkpoints"
 
 # ----------------------------------------------------------
-# CẤU HÌNH GẮN NHÃN (LABELING)
+# CẤU HÌNH GẮN NHÃN (LABELING) — Giữ cho tương thích ngược
 # ----------------------------------------------------------
 labeling:
   # Số cây nến nhìn trước/sau để xác định đỉnh/đáy cục bộ
   # Một đáy cục bộ: close[i] là nhỏ nhất trong [i-order, i+order]
   # Một đỉnh cục bộ: close[i] là lớn nhất trong [i-order, i+order]
+  # CHÚ Ý: Chỉ dùng để xác định DIRECTION (Long/Short/Hold).
+  # Barrier targets (alpha_up, alpha_down) được tính riêng bởi barrier_label.
   order: 50
 
 # ----------------------------------------------------------

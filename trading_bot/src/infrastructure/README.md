@@ -1,16 +1,46 @@
-# 📁 src/infrastructure/
+# 📁 src/infrastructure/ — Dataset & DataLoader
 
-Tầng **Hạ tầng (Infrastructure)** xử lý các vấn đề liên quan đến định dạng dữ liệu vật lý, giao tiếp I/O, và cơ sở dữ liệu. Trong dự án này, nó chịu trách nhiệm biến DataFrame thành các batch dữ liệu tensor chuẩn của PyTorch.
+## Mục đích
+Chuyển đổi DataFrame đã xử lý thành PyTorch Dataset (cửa sổ trượt) phục vụ huấn luyện Multi-Task.
 
-## Các file trong thư mục
+---
 
-### `dataset.py`
-Quản lý việc băm (split) và định dạng dữ liệu nến thành các mẫu học máy (samples).
+## 📄 Danh sách File
 
-#### Các class & hàm chính:
-- **`TradingDataset(torch.utils.data.Dataset)`**: Nhận vào một DataFrame và trượt một "cửa sổ" (ví dụ dài 1000 nến) từ trên xuống dưới. Mỗi cửa sổ trượt ra 1 mẫu: `X` là ma trận [1000, features], `y` là nhãn của cây nến cuối cùng. Cung cấp hàm `get_class_weights()` để tính trọng số cân bằng lớp (do nhãn đáy/đỉnh rất hiếm).
-- **`MonthlyDataSplitter`**: Tiện ích cắt DataFrame theo tháng. Cung cấp 2 hàm: `get_expanding_split` (dùng cho chiến lược mở rộng) và `get_finetune_split` (dùng cho chiến lược kế thừa ngắn hạn). Hỗ trợ trực tiếp cho cơ chế huấn luyện cuốn chiếu (Walk-forward).
-- **`create_dataloader(df, ...)`**: Factory function bọc `TradingDataset` vào trong `torch.utils.data.DataLoader` để hỗ trợ batching và multiprocessing.
+### `dataset.py` — TradingDataset, MonthlyDataSplitter, create_dataloader
 
-#### Liên kết với các module khác:
-- Tầng `application` (`train_pipeline.py`) sẽ gọi các hàm trong đây để chuẩn bị dữ liệu train/test trước mỗi chu kỳ huấn luyện.
+| Class / Hàm | Mục đích | Output |
+|---|---|---|
+| `TradingDataset` | PyTorch Dataset — cửa sổ trượt cho MTL | `(X, y_dir, y_barrier)` |
+| `TradingDataset.__getitem__()` | Trả về **3 phần tử** cho Multi-Task Learning | Xem bảng bên dưới |
+| `TradingDataset.get_class_weights()` | Tính trọng số lớp (inverse frequency) cho xử lý imbalance | `Tensor [3]` |
+| `MonthlyDataSplitter` | Tách dữ liệu theo tháng cho Walk-forward | `(df_train, df_test)` |
+| `MonthlyDataSplitter.get_expanding_split()` | Expanding Window: train = tất cả trước, test = tháng hiện tại | Tuple 2 DF |
+| `MonthlyDataSplitter.get_finetune_split()` | Fine-tune: base + finetune + test | Tuple 3 DF |
+| `MonthlyDataSplitter.get_predict_periods()` | Danh sách tháng có thể dự đoán | `list[Period]` |
+| `create_dataloader()` | Factory: tạo DataLoader + class_weights | `(DataLoader, Tensor)` |
+
+**Format output `__getitem__()`**:
+| Phần tử | Kiểu | Shape | Ý nghĩa |
+|---|---|---|---|
+| `X` | FloatTensor | `[seq_len, num_features]` | Ma trận đặc trưng 1000 nến |
+| `y_dir` | LongTensor | `[]` (scalar) | 0=Hold, 1=Long, 2=Short |
+| `y_barrier` | FloatTensor | `[2]` | `[alpha_up, alpha_down]` |
+
+**Tương thích ngược**: Nếu DataFrame không có cột `barrier_up`/`barrier_down`, `y_barrier` sẽ là zeros.
+
+---
+
+### `__init__.py`
+Export: `TradingDataset`, `MonthlyDataSplitter`, `create_dataloader`
+
+---
+
+## 🔗 Liên kết với các module khác
+
+| Module | Vai trò |
+|---|---|
+| `src/domain/features/calculator.py` | Cung cấp DataFrame với cột `target`, `barrier_up`, `barrier_down` |
+| `src/application/train_pipeline.py` | Gọi `create_dataloader()`, unpack batch `(X, y_dir, y_barrier)` |
+| `src/domain/models/loss.py` | Nhận `class_weights` từ `get_class_weights()` |
+| `config/model_config.yaml` | Cung cấp `sequence_length`, `batch_size`, `num_workers` |

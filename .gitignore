@@ -15,6 +15,7 @@ __pycache__/
 # Logs
 *.log
 
-/data
 
-!BTC_15m.csv
+data/*
+!data/m15/
+!data/m15/BTC_15m.csv

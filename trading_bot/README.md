@@ -1,136 +1,93 @@
-# 🤖 Trading Bot — Hệ thống Dự đoán Đảo chiều BTC (TCN-LSTM)
+# 🤖 HỆ THỐNG DỰ ĐOÁN ĐẢO CHIỀU BTC — Multi-Task TCN-LSTM
 
-## Mục đích dự án
+## Kiến trúc tổng quan
 
-Hệ thống huấn luyện mô hình học sâu lai **TCN-LSTM** (Temporal Convolutional Network + Long Short-Term Memory) để **dự đoán điểm đảo chiều của Bitcoin (BTC)** trên khung thời gian H4 (4 giờ).
+Hệ thống sử dụng **Multi-Task Learning (MTL)** với 2 đầu ra song song:
 
-Mô hình phân loại từng cây nến thành **3 nhãn**:
-- `0` → Nến bình thường, không có tín hiệu rõ ràng
-- `1` → **Đáy cục bộ** → tín hiệu xem xét mở lệnh LONG
-- `2` → **Đỉnh cục bộ** → tín hiệu xem xét đóng lệnh hoặc mở SHORT
+```
+Input [B, T=1000, num_features]
+        ↓
+┌─────────────────────────────────────────────┐
+│         SHARED BACKBONE (Dùng chung)         │
+│  TCNEncoder → LSTM → last_step [B, 64]       │
+└─────────────────────────────────────────────┘
+        ↓                           ↓
+┌─────────────────┐    ┌─────────────────────┐
+│  Direction Head │    │    Barrier Head      │
+│  (Classification)│    │    (Regression)      │
+│  Linear→BN→ReLU │    │  Linear→ReLU        │
+│  Dropout→Linear │    │  Dropout→Linear     │
+│  → 3 classes    │    │  → Softplus → 2 vals│
+│  (Hold/Long/    │    │  (alpha_up,         │
+│   Short)        │    │   alpha_down)       │
+└─────────────────┘    └─────────────────────┘
+```
 
----
-
-## Kiến trúc tổng thể
+## 📂 Cấu trúc thư mục
 
 ```
 trading_bot/
-│
-├── config/                         ← Toàn bộ tham số tập trung (YAML)
-│   └── model_config.yaml
-│
+├── main.py                          # Entry point — điều phối toàn bộ pipeline
+├── requirements.txt                 # Dependencies (PyTorch, scikit-learn, scipy, ...)
+├── config/
+│   ├── model_config.yaml            # File cấu hình tập trung (tất cả tham số)
+│   └── README.md
 ├── src/
-│   ├── domain/                     ← Lõi nghiệp vụ (không phụ thuộc framework)
+│   ├── domain/
 │   │   ├── features/
-│   │   │   └── calculator.py       ← 25 chỉ báo kỹ thuật + gắn nhãn 0/1/2
+│   │   │   ├── calculator.py        # Tính chỉ báo kỹ thuật + gắn nhãn + barrier targets
+│   │   │   └── README.md
 │   │   └── models/
-│   │       └── tcn_lstm.py         ← Kiến trúc mạng lai TCN-LSTM (PyTorch)
-│   │
-│   ├── infrastructure/             ← Tầng hạ tầng, xử lý dữ liệu vật lý
-│   │   └── dataset.py              ← Sliding Window Dataset (1000 nến/window)
-│   │
-│   └── application/                ← Luồng điều khiển pipeline
-│       └── train_pipeline.py       ← 3 chiến lược huấn luyện cuốn chiếu
-│
-├── main.py                         ← Entry point duy nhất
-├── requirements.txt
-├── checkpoints/                    ← (tự tạo) Trọng số model theo tháng
-├── outputs/                        ← (tự tạo) Kết quả dự đoán CSV
-└── logs/                           ← (tự tạo) Log huấn luyện
+│   │       ├── tcn_lstm.py          # Kiến trúc MultiTaskTCNLSTM (Direction + Barrier Heads)
+│   │       ├── loss.py              # MultiTaskTradingLoss (Focal + Huber)
+│   │       └── README.md
+│   ├── application/
+│   │   ├── train_pipeline.py        # Bộ não: 5 chiến lược huấn luyện MTL
+│   │   └── README.md
+│   └── infrastructure/
+│       ├── dataset.py               # TradingDataset (X, y_dir, y_barrier), MonthlyDataSplitter
+│       └── README.md
+├── logs/                            # File log huấn luyện
+├── outputs/                         # File CSV kết quả dự đoán
+└── checkpoints/                     # Trọng số mô hình (.pt)
 ```
 
-> **Nguyên lý thiết kế:** Clean Architecture / Domain-Driven Design (DDD)
-> - `domain/` không được import từ `infrastructure/` hay `application/`
-> - Tất cả tham số đọc từ `config/model_config.yaml`, không hardcode trong code
-
----
-
-## Dữ liệu đầu vào
-
-- **File:** `CRYPTO_BTCUSD, 240.csv` (BTC/USD, khung H4)
-- **Cột:** `time, open, high, low, close` (không có volume)
-- **Khoảng:** 2016-01-01 → hiện tại (~22.000 nến)
-- **Cấu hình đường dẫn:** `config/model_config.yaml` → `data.csv_path`
-
----
-
-## 3 Chiến lược huấn luyện
-
-| Strategy | Mô tả | Khi nào dùng |
-|---|---|---|
-| `expanding` | Train trên TOÀN BỘ lịch sử, model mới mỗi tháng | Muốn nhận diện cấu trúc thị trường lớn |
-| `fine_tune` | Base model → fine-tune 3 tháng gần nhất (lr=0.0001) | Muốn bắt kịp hành vi thị trường hiện tại |
-| `ensemble_multi_regime` | Song song 2 model → cộng gộp xác suất | **Tốt nhất** — kết hợp dài hạn + ngắn hạn |
-
----
-
-## Cách chạy
+## 🚀 Cách chạy
 
 ```bash
-# 1. Cài đặt dependencies
-pip install -r requirements.txt
-
-# 2. Chạy với chiến lược mặc định trong config
-python main.py
-
-# 3. Ghi đè chiến lược từ CLI
-python main.py --strategy expanding
+cd trading_bot
+python main.py                                   # Mặc định: full_train
+python main.py --strategy expanding               # Chọn chiến lược khác
 python main.py --strategy fine_tune
+python main.py --strategy incremental
+python main.py --strategy full_train
 python main.py --strategy ensemble_multi_regime
 ```
 
----
+## 📊 Luồng dữ liệu
 
-## Kiến trúc mạng TCN-LSTM
+1. `main.py` → Đọc `model_config.yaml`
+2. `main.py` → Nạp CSV (OHLCV) → `FeatureCalculator.compute()`
+3. `FeatureCalculator` → Tính 25+ chỉ báo → Gắn nhãn Direction (0/1/2) → Tính Barrier Targets (alpha_up, alpha_down)
+4. `main.py` → Tạo `TrainPipeline` → `pipeline.run()`
+5. `TrainPipeline` → Chọn strategy → Tạo DataLoader → Train `MultiTaskTCNLSTM`
+6. Training loop: unpack `(X, y_dir, y_barrier)` → `model.forward()` → `MultiTaskTradingLoss`
+7. Đánh giá: Classification Report (Direction) + MAE (Barrier)
+8. Xuất CSV + lưu checkpoint `.pt`
 
-```
-Input [Batch, 1000 nến, num_features]
-    │
-    ▼ TCNEncoder (4 TemporalBlocks)
-    │   dilation = 1, 2, 4, 8  (lũy thừa 2)
-    │   Receptive Field bao phủ toàn bộ 1000 nến
-    │   Tính nhân quả: output[t] chỉ nhìn input[0..t]
-    │
-    ▼ LSTM (hidden=64)
-    │   Nắm bắt quan hệ tuyến tính và động lượng ngắn hạn
-    │
-    ▼ Dropout(0.3) → Linear(64 → 3)
-    │
-    ▼ Logits [Batch, 3]
-         → argmax → nhãn {0, 1, 2}
-```
-
----
-
-## Xử lý mất cân bằng nhãn
-
-Vì nhãn 0 chiếm ~95% dữ liệu, hệ thống tự động tính `class_weights`:
-
-```python
-weight[c] = N_total / (3 × count[c])
-# → Nhãn 1 (đáy) và 2 (đỉnh) nhận trọng số cao hơn nhiều
-criterion = CrossEntropyLoss(weight=class_weights)
-```
-
----
-
-## Output sau khi chạy
-
-| File/Thư mục | Nội dung |
-|---|---|
-| `logs/training_YYYYMMDD.log` | Log chi tiết toàn bộ quá trình |
-| `checkpoints/model_long_term_YYYY-MM.pt` | Trọng số Model A (ensemble) |
-| `checkpoints/model_short_term_YYYY-MM.pt` | Trọng số Model B (ensemble) |
-| `outputs/results_<strategy>_<ts>.csv` | Bảng dự đoán vs nhãn thực |
-
----
-
-## Dependencies chính
+## ⚙️ Multi-Task Loss
 
 ```
-torch >= 2.0.0      # Deep learning framework
-pandas >= 2.0.0     # Xử lý dữ liệu
-numpy >= 1.24.0     # Tính toán số học
-scipy >= 1.10.0     # argrelextrema (gắn nhãn đỉnh/đáy)
-pyyaml >= 6.0       # Đọc file config YAML
+total_loss = w_dir × FocalLoss(direction_logits, y_dir)
+           + w_bar × HuberLoss(barrier_pred, y_barrier)
+
+FocalLoss = (1-pt)^γ × CE(logits, target) + FN_Penalty
 ```
+
+| Tham số | Mặc định | Điều chỉnh khi |
+|---|---|---|
+| `direction_loss_weight` | 1.0 | Tăng nếu muốn ưu tiên phân loại hướng đúng |
+| `barrier_loss_weight` | 0.5 | Tăng nếu muốn TP/SL chính xác hơn |
+| `gamma` | 2.0 | Tăng nếu model quá tập trung vào mẫu dễ (Hold) |
+| `penalty_weight` | 2.0 | Tăng nếu bot vẫn nhát (không chịu trade) |
+| `confidence_threshold` | 0.55 | Giảm để bot trade nhiều hơn, tăng để chắc chắn hơn |

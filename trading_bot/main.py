@@ -4,18 +4,22 @@ MODULE: main.py
 MỤC ĐÍCH: Điểm khởi chạy (Entry Point) của toàn bộ hệ thống
 =============================================================
 
+KIẾN TRÚC: Multi-Task Learning TCN-LSTM
+    - Direction Head: phân loại 3 lớp (Hold/Long/Short)
+    - Barrier Head: hồi quy alpha_up (TP) và alpha_down (SL)
+
 QUY TRÌNH THỰC THI:
     1. Đọc config từ config/model_config.yaml
     2. Nạp dữ liệu nến BTC từ file CSV
-    3. FeatureCalculator tính chỉ báo & gắn nhãn
-    4. TrainPipeline huấn luyện theo chiến lược trong config
+    3. FeatureCalculator tính chỉ báo, gắn nhãn direction & barrier targets
+    4. TrainPipeline huấn luyện Multi-Task theo chiến lược trong config
     5. Xuất kết quả tổng hợp ra console và file CSV
 
 CÁCH CHẠY:
     Từ thư mục gốc trading_bot/:
         python main.py
         python main.py --config config/model_config.yaml
-        python main.py --strategy expanding
+        python main.py --strategy full_train
 """
 
 import argparse
@@ -269,8 +273,8 @@ def main(args: argparse.Namespace) -> None:
     logger = logging.getLogger(__name__)
 
     logger.info("╔" + "═" * 60 + "╗")
-    logger.info("║      HỆ THỐNG DỰ ĐOÁN ĐẢO CHIỀU BTC - TCN-LSTM         ║")
-    logger.info("║      Kiến trúc: TCN (Dilated Causal) + LSTM              ║")
+    logger.info("║   HỆ THỐNG DỰ ĐOÁN ĐẢO CHIỀU BTC - Multi-Task TCN-LSTM ║")
+    logger.info("║   Direction Head (Hold/Long/Short) + Barrier Head (TP/SL)║")
     logger.info("╚" + "═" * 60 + "╝")
 
     start_time = time.time()
@@ -305,14 +309,21 @@ def main(args: argparse.Namespace) -> None:
     df_raw = load_ohlcv_data(csv_path, time_column)
 
     # ----------------------------------------------------------------
-    # BƯỚC 3: Tính toán đặc trưng & Gắn nhãn
+    # BƯỚC 3: Tính toán đặc trưng, gắn nhãn Direction & Barrier Targets
     # ----------------------------------------------------------------
-    logger.info("\n>>> BƯỚC 3: Đang tính toán đặc trưng và gắn nhãn...")
+    logger.info("\n>>> BƯỚC 3: Đang tính toán đặc trưng, gắn nhãn và barrier targets...")
     labeling_order = cfg['labeling']['order']
-    calculator = FeatureCalculator(labeling_order=labeling_order)
+    barrier_cfg = cfg.get('barrier_label', {})
+    calculator = FeatureCalculator(
+        labeling_order=labeling_order,
+        tp_atr_multiplier=barrier_cfg.get('tp_atr_multiplier', 2.0),
+        sl_atr_multiplier=barrier_cfg.get('sl_atr_multiplier', 1.0),
+        min_barrier_pct=barrier_cfg.get('min_barrier_pct', 0.003),
+        max_barrier_pct=barrier_cfg.get('max_barrier_pct', 0.10),
+    )
     df_labeled = calculator.compute(df_raw)
 
-    # Lấy danh sách cột đặc trưng (loại trừ time và target)
+    # Lấy danh sách cột đặc trưng (loại trừ time, target, barrier_up, barrier_down)
     feature_columns = calculator.get_feature_columns(df_labeled)
     num_features = len(feature_columns)
     logger.info(f"  Số đặc trưng: {num_features}")
@@ -387,7 +398,7 @@ Ví dụ:
     parser.add_argument(
         '--strategy',
         type=str,
-        choices=['expanding', 'fine_tune', 'ensemble_multi_regime'],
+        choices=['expanding', 'fine_tune', 'ensemble_multi_regime', 'incremental', 'full_train'],
         default=None,
         help='Ghi đè chiến lược huấn luyện từ command line'
     )

@@ -1,22 +1,36 @@
-# 📁 config/
+# 📁 config/ — Cấu hình Tập trung
 
-Thư mục này chứa các tệp cấu hình tập trung cho toàn bộ hệ thống. Theo nguyên lý Clean Architecture, không có bất kỳ tham số nào (hyperparameters, đường dẫn file, cấu trúc mạng) được phép hardcode trong mã nguồn.
+## Mục đích
+Chứa file cấu hình YAML duy nhất cho toàn bộ hệ thống. Mọi tham số đều được đọc từ đây — không hardcode trong mã nguồn.
 
-## Các file trong thư mục
+---
 
-### `model_config.yaml`
-Đây là file cấu hình duy nhất và quan trọng nhất của dự án. 
+## 📄 Danh sách File
 
-#### Các thành phần chính (Sections):
-1. **`training_strategy`**: Quyết định chiến lược huấn luyện nào sẽ được sử dụng (`expanding`, `fine_tune`, hoặc `ensemble_multi_regime`).
-2. **`data`**: Cấu hình đường dẫn dữ liệu đầu vào (`csv_path`), `sequence_length` (độ dài cửa sổ trượt), và cấu hình thời gian huấn luyện nền tảng ban đầu.
-3. **`model`**: Cấu hình kiến trúc mạng TCN-LSTM (số features, số class, số layers TCN, số hidden units LSTM, v.v.).
-4. **Các khối chiến lược (`expanding`, `fine_tune`, `ensemble`)**: Các tham số hyperparameter riêng biệt cho từng chiến lược (như learning rate, epochs, batch_size, weights).
-5. **`labeling`**: Cấu hình thuật toán tìm đỉnh/đáy (số nến nhìn trước/sau).
-6. **`system`**: Cấu hình thiết bị tính toán (CPU/GPU) và random seed.
+### `model_config.yaml` — File cấu hình tập trung
 
-#### Liên kết với các module khác:
-- File `main.py` sẽ đọc tệp này đầu tiên và truyền dạng `dict` (`cfg`) cho tất cả các module bên dưới.
-- `FeatureCalculator` sử dụng `labeling.order`.
-- `TCNLSTMModel` được khởi tạo thông qua hàm `build_model_from_config(cfg)`.
-- `TrainPipeline` lấy hyperparameter huấn luyện từ các khối chiến lược.
+| Section | Mục đích | Đọc bởi |
+|---|---|---|
+| `training_strategy` | Chọn chiến lược huấn luyện (1 trong 5) | `train_pipeline.py` |
+| `data.*` | Đường dẫn CSV, sequence_length, base_train_months | `main.py`, `dataset.py` |
+| `loss_function.*` | Gamma (Focal Loss), penalty_weight (FN Penalty) | `loss.py` |
+| `multi_task.*` | **MỚI** — Trọng số Direction/Barrier loss, confidence threshold | `loss.py`, `tcn_lstm.py` |
+| `barrier_label.*` | **MỚI** — TP/SL ATR multipliers, min/max barrier %, holding period | `calculator.py` |
+| `model.tcn.*` | Số kênh TCN, kernel_size, dropout | `tcn_lstm.py` |
+| `model.lstm.*` | Hidden dim, num_layers LSTM | `tcn_lstm.py` |
+| `model.direction_head.*` | **MỚI** — Hidden dim, dropout cho Direction Head | `tcn_lstm.py` |
+| `model.barrier_head.*` | **MỚI** — Hidden dim, dropout cho Barrier Head | `tcn_lstm.py` |
+| `expanding.*` | Tham số Chế độ 1 (Expanding Window) | `train_pipeline.py` |
+| `incremental.*` | Tham số Chế độ 4 (1 epoch/tháng) | `train_pipeline.py` |
+| `full_train.*` | Tham số Chế độ 5 (Early Stopping) | `train_pipeline.py` |
+| `fine_tune.*` | Tham số Chế độ 2 (Fine-tuning) | `train_pipeline.py` |
+| `ensemble.*` | Tham số Chế độ 3 (Ensemble voting) | `train_pipeline.py` |
+| `labeling.*` | Order cho local extrema labeling | `calculator.py` |
+| `system.*` | Device, random_seed, num_workers, verbose | `main.py` |
+
+---
+
+## 🔗 Liên kết
+
+- Đọc bởi `main.py` → `load_config()` → truyền `cfg` dict xuống tất cả module
+- Tất cả module nhận `cfg: dict` làm tham số và đọc section tương ứng
