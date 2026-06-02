@@ -290,7 +290,38 @@ def main(args: argparse.Namespace) -> None:
         cfg['training_strategy'] = args.strategy
         logger.info(f"  Override strategy từ CLI: '{args.strategy}'")
 
-    logger.info(f"  Chiến lược huấn luyện: {cfg['training_strategy']}")
+    strategy = cfg['training_strategy']
+    logger.info(f"  Chiến lược huấn luyện: {strategy}")
+
+    # Ghi đè file dữ liệu nếu truyền từ CLI
+    if args.data:
+        cfg['data']['csv_path'] = args.data
+        logger.info(f"  Override data path từ CLI: '{args.data}'")
+
+    # Ghi đè epochs, batch_size, lr nếu truyền từ CLI
+    if strategy in ['expanding', 'incremental', 'full_train']:
+        if args.epochs is not None:
+            cfg[strategy]['epochs'] = args.epochs
+            logger.info(f"  Override epochs cho strategy {strategy} từ CLI: {args.epochs}")
+        if args.batch_size is not None:
+            cfg[strategy]['batch_size'] = args.batch_size
+            logger.info(f"  Override batch_size cho strategy {strategy} từ CLI: {args.batch_size}")
+        if args.lr is not None:
+            cfg[strategy]['lr'] = args.lr
+            logger.info(f"  Override lr cho strategy {strategy} từ CLI: {args.lr}")
+    elif strategy == 'fine_tune':
+        if args.epochs is not None:
+            cfg['fine_tune']['epochs_fine_tune'] = args.epochs
+            cfg['fine_tune']['epochs_base'] = max(1, args.epochs * 2)
+            logger.info(f"  Override epochs (fine_tune/base) từ CLI: {args.epochs}/{max(1, args.epochs * 2)}")
+        if args.batch_size is not None:
+            cfg['fine_tune']['batch_size'] = args.batch_size
+            logger.info(f"  Override batch_size từ CLI: {args.batch_size}")
+        if args.lr is not None:
+            cfg['fine_tune']['lr_fine_tune'] = args.lr
+            cfg['fine_tune']['lr_base'] = args.lr * 2
+            logger.info(f"  Override lr (fine_tune/base) từ CLI: {args.lr}/{args.lr * 2}")
+
     logger.info(f"  Sequence length: {cfg['data']['sequence_length']} nến")
     logger.info(f"  Base train months: {cfg['data']['base_train_months']} tháng")
 
@@ -401,6 +432,34 @@ Ví dụ:
         choices=['expanding', 'fine_tune', 'ensemble_multi_regime', 'incremental', 'full_train'],
         default=None,
         help='Ghi đè chiến lược huấn luyện từ command line'
+    )
+
+    parser.add_argument(
+        '--data',
+        type=str,
+        default=None,
+        help='Đường dẫn file dữ liệu CSV (OHLCV) để ghi đè cấu hình'
+    )
+
+    parser.add_argument(
+        '--epochs',
+        type=int,
+        default=None,
+        help='Ghi đè số lượng epoch huấn luyện từ command line'
+    )
+
+    parser.add_argument(
+        '--batch-size',
+        type=int,
+        default=None,
+        help='Ghi đè kích thước batch huấn luyện từ command line'
+    )
+
+    parser.add_argument(
+        '--lr',
+        type=float,
+        default=None,
+        help='Ghi đè learning rate từ command line'
     )
 
     args = parser.parse_args()

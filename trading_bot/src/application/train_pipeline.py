@@ -54,7 +54,6 @@ class TrainPipeline:
         device: torch.device
     ):
         self.cfg = cfg
-        self.df = df_labeled
         self.feature_columns = feature_columns
         self.num_features = len(feature_columns)
         self.device = device
@@ -72,6 +71,7 @@ class TrainPipeline:
             time_column=cfg['data']['time_column'],
             sequence_length=self.sequence_length
         )
+        self.df = self.splitter.df
 
         self.results: List[Dict] = []
         logger.info(
