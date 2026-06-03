@@ -581,4 +581,43 @@ class TrainPipeline:
         except Exception as e:
             logger.warning(f"Không thể tạo báo cáo đánh giá rào cản: {e}")
 
+        # =======================================================
+        # ĐÁNH GIÁ HIỆU QUẢ GIAO DỊCH (TRADING METRICS: Sharpe, Return)
+        # =======================================================
+        try:
+            if 'log_return' in df_test.columns:
+                # Tính returns thực tế (cần offset vì dự đoán nến t là cho nến t+1)
+                # Đơn giản hóa: Giả sử Long = +1 return, Short = -1 return
+                future_returns = df_test['log_return'].shift(-1).fillna(0).values
+                # Padding cho predictions nếu len không khớp do batch/sequence
+                # Thực tế len(predictions) == len(df_test) - seq_len
+                pad_len = len(df_test) - len(predictions)
+                valid_returns = future_returns[pad_len:]
+                
+                strategy_returns = []
+                for pred, ret in zip(predictions, valid_returns):
+                    if pred == 1:
+                        strategy_returns.append(ret)
+                    elif pred == 2:
+                        strategy_returns.append(-ret)
+                    else:
+                        strategy_returns.append(0.0)
+                
+                strategy_returns = np.array(strategy_returns)
+                cum_return = np.exp(np.sum(strategy_returns)) - 1
+                
+                # Sharpe Ratio hàng năm (Giả định khung 15m -> 4*24*365 = 35040 nến/năm)
+                mean_ret = np.mean(strategy_returns)
+                std_ret = np.std(strategy_returns)
+                sharpe = (mean_ret / std_ret * np.sqrt(35040)) if std_ret > 0 else 0
+                
+                win_rate = np.sum(strategy_returns > 0) / (np.sum(strategy_returns != 0) + 1e-8)
+
+                logger.info("\n=== BÁO CÁO HIỆU QUẢ GIAO DỊCH (TRADING METRICS) ===")
+                logger.info(f"Tỷ suất lợi nhuận tích lũy (Cum Return): {cum_return * 100:.2f}%")
+                logger.info(f"Tỷ lệ thắng (Win Rate / Actionable):     {win_rate * 100:.2f}%")
+                logger.info(f"Sharpe Ratio (Annualized):             {sharpe:.4f}")
+        except Exception as e:
+            logger.warning(f"Không thể tính toán các chỉ số Trading Metrics: {e}")
+
         return predictions, true_labels, pred_barriers, true_barriers

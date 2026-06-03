@@ -15,9 +15,9 @@ Xử lý dữ liệu OHLCV thô → tính chỉ báo kỹ thuật → gắn nhã
 | `compute(df_raw)` | **Pipeline chính**: clean → indicators → labels → barriers → dropna | DataFrame sạch |
 | `get_feature_columns(df)` | Trả về danh sách cột feature (loại trừ time, target, barrier_up, barrier_down) | `list[str]` |
 | `_clean_dataframe()` | Chuẩn hóa tên cột, parse datetime, ép kiểu số | DataFrame |
-| `_compute_technical_indicators()` | Tính 25+ chỉ báo kỹ thuật (RSI, MACD, BB, ATR, Stochastic, CCI, ROC, ...) | DataFrame + cột mới |
-| `_compute_rsi()` | RSI 14 kỳ theo Wilder's Smoothing | Series [0, 1] |
-| `_compute_atr()` | ATR 14 kỳ (True Range trung bình) | Series |
+| `_compute_technical_indicators()` | Tính các chỉ báo: Supertrend, MACD, BB, MA, ATR và đặc trưng giá (body_size, upper/lower_wick, body_ratio) | DataFrame + cột mới |
+| `_compute_supertrend()` | Tính toán Supertrend indicator | Series |
+| `_compute_atr()` | ATR (Average True Range) theo Wilder's Smoothing | Series |
 | `_label_local_extrema()` | Gắn nhãn Direction bằng `scipy.signal.argrelextrema` | Cột `target` (0/1/2) |
 | `_compute_barrier_targets()` | **MỚI** — Tính alpha_up, alpha_down dựa trên ATR chuẩn hóa | Cột `barrier_up`, `barrier_down` |
 

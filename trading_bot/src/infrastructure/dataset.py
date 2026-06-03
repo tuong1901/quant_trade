@@ -342,7 +342,7 @@ def create_dataloader(
         shuffle=shuffle,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
-        drop_last=False,
+        drop_last=True if shuffle else False,
     )
 
     return loader, class_weights

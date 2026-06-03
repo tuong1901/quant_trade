@@ -29,6 +29,10 @@ import sys
 import time
 from pathlib import Path
 
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+
 import numpy as np
 import pandas as pd
 import torch
