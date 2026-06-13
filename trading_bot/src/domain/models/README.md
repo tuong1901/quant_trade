@@ -1,65 +1,70 @@
-# 📁 src/domain/models/ — Kiến trúc Mô hình & Hàm Loss
+# src/domain/models/ — Model Zoo
 
-## Mục đích
-Chứa kiến trúc mạng neural (Multi-Task TCN-LSTM) và hàm mất mát kết hợp cho bài toán dự đoán đảo chiều BTC.
+Chứa tất cả các kiến trúc model cho hệ thống Multi-Task Trading.
 
 ---
 
-## 📄 Danh sách File
+## Danh sách Models
 
-### `tcn_lstm.py` — Kiến trúc Multi-Task TCN-LSTM
+| File | Class | Loại | Mô tả |
+|------|-------|-------|--------|
+| `tcn_lstm.py` | `MultiTaskTCNLSTM` | Deep Learning | TCN + LSTM với Direction + Barrier Head |
+| `lstm_model.py` | `StandaloneLSTM` | Deep Learning | LSTM thuần với Direction + Barrier Head |
+| `tft_model.py` | `TemporalFusionTransformer` | Deep Learning | TFT với Variable Selection + Self-Attention |
+| `tree_models.py` | `LightGBMModel`, `XGBoostModel`, `CatBoostModel` | Tree-based | Boosting models với Multi-Task API |
+| `model_factory.py` | `build_model()` | Factory | Tạo model từ `model_type` trong config |
+| `loss.py` | `MultiTaskTradingLoss` | Loss | Focal + Penalty + Huber Loss cho DL models |
 
-**Kiến trúc**: Shared Backbone (TCN + LSTM) → 2 Task Heads
+---
 
-| Class / Hàm | Mục đích | Liên kết |
-|---|---|---|
-| `Chomp1d` | Cắt padding cuối chuỗi để đảm bảo tính nhân quả (causal) | Dùng trong `TemporalBlock` |
-| `TemporalBlock` | Khối TCN: 2 lớp Conv1d giãn nở + kết nối dư (Residual) | Xếp chồng trong `TCNEncoder` |
-| `TCNEncoder` | Mạng TCN đầy đủ — Shared Backbone phần 1 | Trích xuất đặc trưng cục bộ → LSTM |
-| `MultiTaskTCNLSTM` | **Model chính** — MTL với Direction Head & Barrier Head | Nhận config từ `model_config.yaml` |
-| `build_model_from_config()` | Factory: tạo model từ dict config YAML | Gọi bởi `train_pipeline.py` |
-| `TCNLSTMModel` | Alias tương thích ngược = `MultiTaskTCNLSTM` | Dùng khi code cũ import tên cũ |
+## Cách chọn model
 
-**Forward Output** (`MultiTaskTCNLSTM.forward()`):
+Trong `config/model_config.yaml`:
+```yaml
+model_type: "tcn_lstm"   # hoac: lstm | tft | lightgbm | xgboost | catboost
+```
+
+---
+
+## API thống nhất
+
+### Deep Learning Models (tcn_lstm, lstm, tft)
 ```python
-{
-    'direction_logits': Tensor [B, 3],   # 0=Hold, 1=Long, 2=Short (chưa Softmax)
-    'barrier_pred':     Tensor [B, 2],   # [alpha_up, alpha_down] (đã Softplus, >0)
-}
+model = build_model(cfg, num_features)  # returns nn.Module
+model.to(device)
+output = model(x)          # x: [B, T, F]
+# output: {'direction_logits': [B,3], 'barrier_pred': [B,2]}
 ```
 
-**Mapping lệnh thực tế** (`predict_signal()`):
-- `direction=1` + `confidence ≥ threshold` → **LONG**: TP = price*(1+α_up), SL = price*(1-α_down)
-- `direction=2` + `confidence ≥ threshold` → **SHORT**: TP = price*(1-α_up), SL = price*(1+α_down)
-- Còn lại → **HOLD**: không vào lệnh
-
----
-
-### `loss.py` — Hàm Mất Mát Multi-Task
-
-| Class / Hàm | Mục đích | Liên kết |
-|---|---|---|
-| `TradingObjectiveLoss` | Focal Loss + False Negative Penalty cho Direction Head | Dùng trong `MultiTaskTradingLoss` |
-| `MultiTaskTradingLoss` | **Loss chính** — kết hợp Direction Loss + Barrier Loss (Huber) | Gọi bởi `train_pipeline.py` |
-| `MultiTaskTradingLoss.from_config()` | Classmethod: khởi tạo từ dict config | Đọc `loss_function.*` và `multi_task.*` |
-
-**Công thức tổng hợp**:
-```
-total_loss = w_dir × (Focal + FN_Penalty) + w_bar × HuberLoss(barrier_pred, barrier_target)
+### Tree-based Models (lightgbm, xgboost, catboost)
+```python
+model = build_model(cfg, num_features)  # returns BaseTreeModel
+model.fit(X_flat, y_dir, y_bar)        # X_flat: [N, seq*F]
+dir_preds, bar_preds = model.predict(X_val)
+model.save("checkpoints/lgb.pkl")
 ```
 
 ---
 
-### `__init__.py`
-Export: `MultiTaskTCNLSTM`, `build_model_from_config`
+## Hàm quan trọng
+
+| Hàm | File | Mô tả |
+|-----|------|--------|
+| `build_model(cfg, num_features)` | `model_factory.py` | Factory chính — dùng trong pipeline |
+| `is_deep_learning_model(cfg)` | `model_factory.py` | Kiểm tra Deep Learning? |
+| `is_tree_model(cfg)` | `model_factory.py` | Kiểm tra Tree-based? |
+| `prepare_flat_features(df, ...)` | `tree_models.py` | Tạo flat 2D input cho Tree models |
+| `build_lstm_from_config(cfg, n)` | `lstm_model.py` | Tạo StandaloneLSTM từ config |
+| `build_tft_from_config(cfg, n)` | `tft_model.py` | Tạo TFT từ config |
+| `build_model_from_config(cfg, n)` | `tcn_lstm.py` | Tạo TCN-LSTM từ config |
 
 ---
 
-## 🔗 Liên kết với các module khác
+## Lien ket
 
-| Module | Vai trò |
-|---|---|
-| `config/model_config.yaml` | Cung cấp tham số kiến trúc (TCN channels, LSTM hidden, head dims) |
-| `src/domain/features/calculator.py` | Cung cấp `num_features` (số cột đặc trưng đầu vào) |
-| `src/infrastructure/dataset.py` | Cung cấp batch `(X, y_dir, y_barrier)` cho training |
-| `src/application/train_pipeline.py` | Gọi `build_model_from_config()` và `MultiTaskTradingLoss` |
+| Module | Vai tro |
+|--------|---------|
+| `config/model_config.yaml` | Cau hinh toan bo model |
+| `src/application/train_pipeline.py` | Dung ModelFactory de chon va train |
+| `src/infrastructure/dataset.py` | DataLoader cho DL models |
+| `src/domain/models/tree_models.py` | prepare_flat_features cho Tree models |

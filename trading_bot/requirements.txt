@@ -1,22 +1,28 @@
 # ============================================================
-# REQUIREMENTS - Hệ thống TCN-LSTM dự đoán đảo chiều BTC
+# REQUIREMENTS - He thong TCN-LSTM, TFT, LightGBM, XGBoost, CatBoost
 # ============================================================
-# Cài đặt bằng lệnh:
+# Cai dat bang lenh:
 #   pip install -r requirements.txt
-# hoặc với uv:
+# hoac voi uv:
 #   uv pip install -r requirements.txt
 
 # --- Deep Learning Framework ---
 torch>=2.0.0
 torchvision>=0.15.0
 
-# --- Xử lý dữ liệu ---
+# --- Machine Learning (Tree-based models) ---
+lightgbm>=4.0.0
+xgboost>=2.0.0
+catboost>=1.2.0
+scikit-learn>=1.3.0  # Dung cho classification_report, confusion_matrix, mean_absolute_error
+
+# --- Xu ly du lieu ---
 numpy>=1.24.0
 pandas>=2.0.0
-scipy>=1.10.0          # Dùng cho argrelextrema (gắn nhãn đỉnh/đáy)
+scipy>=1.10.0          # Dung cho argrelextrema (gan nhan dinh/day)
 
-# --- Cấu hình ---
-pyyaml>=6.0            # Đọc file model_config.yaml
+# --- Cau hinh ---
+pyyaml>=6.0            # Doc file model_config.yaml
 
-# --- Tiện ích ---
-tqdm>=4.65.0           # Progress bar (tùy chọn)
+# --- Tien ich ---
+tqdm>=4.65.0           # Progress bar (tuy chon)

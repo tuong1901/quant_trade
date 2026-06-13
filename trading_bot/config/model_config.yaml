@@ -10,6 +10,18 @@
 #   Barrier Head:    hồi quy 2 giá trị (alpha_up=TP, alpha_down=SL)
 # ============================================================
 
+# ----------------------------------------------------------
+# CHỌN MODEL (MODEL TYPE)
+# ----------------------------------------------------------
+# Lựa chọn kiến trúc model để huấn luyện:
+#   "tcn_lstm"  - TCN + LSTM Multi-Task (mặc định, tốt nhất cho sequence dài)
+#   "lstm"      - Standalone LSTM Multi-Task (nhẹ hơn TCN-LSTM)
+#   "tft"       - Temporal Fusion Transformer (attention-based, giải thích được)
+#   "lightgbm"  - LightGBM (nhanh, ít bộ nhớ, tốt cho tabular)
+#   "xgboost"   - XGBoost (robust, phổ biến)
+#   "catboost"  - CatBoost (xử lý tốt categorical, ít cần tuning)
+model_type: "tcn_lstm"
+
 # Chiến lược huấn luyện:
 #   "expanding"              - Cửa sổ mở rộng cuốn chiếu (Cách 1)
 #   "fine_tune"              - Học kế thừa / Thích ứng hành vi gần nhất (Cách 2)
@@ -110,7 +122,7 @@ model:
     # Tỷ lệ dropout áp dụng sau mỗi khối TCN để chống overfitting
     dropout: 0.2
 
-  # --- Cấu hình tầng LSTM (Shared Backbone) ---
+  # --- Cấu hình tầng LSTM (Shared Backbone trong TCN-LSTM) ---
   lstm:
     # Số chiều của hidden state trong LSTM
     hidden_dim: 64
@@ -121,7 +133,7 @@ model:
     # Dropout giữa các tầng LSTM (chỉ áp dụng nếu num_layers > 1)
     dropout: 0.0
 
-  # --- Cấu hình Direction Head (Classification) ---
+  # --- Cấu hình Direction Head (dùng chung cho mọi Deep Learning model) ---
   direction_head:
     # Số chiều hidden layer trước khi phân loại
     hidden_dim: 128
@@ -129,13 +141,141 @@ model:
     # Dropout trước lớp output
     dropout: 0.3
 
-  # --- Cấu hình Barrier Head (Regression) ---
+  # --- Cấu hình Barrier Head (dùng chung cho mọi Deep Learning model) ---
   barrier_head:
     # Số chiều hidden layer trước khi hồi quy
     hidden_dim: 64
 
     # Dropout trước lớp output
     dropout: 0.2
+
+# ----------------------------------------------------------
+# CẤU HÌNH STANDALONE LSTM (model_type: "lstm")
+# ----------------------------------------------------------
+lstm_model:
+  # Kích thước hidden state LSTM
+  hidden_dim: 128
+
+  # Số tầng LSTM
+  num_layers: 2
+
+  # Dropout giữa các tầng LSTM (kích hoạt khi num_layers > 1)
+  dropout: 0.2
+
+# ----------------------------------------------------------
+# CẤU HÌNH TEMPORAL FUSION TRANSFORMER (model_type: "tft")
+# ----------------------------------------------------------
+tft_model:
+  # Kích thước embedding nội bộ (d_model)
+  # Nên là bội số của n_heads
+  d_model: 128
+
+  # Kích thước hidden state LSTM encoder bên trong TFT
+  lstm_hidden: 128
+
+  # Số tầng LSTM encoder
+  lstm_layers: 2
+
+  # Số đầu Multi-Head Attention
+  # d_model phải chia hết cho n_heads
+  n_heads: 4
+
+  # Dropout toàn bộ trong TFT
+  dropout: 0.1
+
+# ----------------------------------------------------------
+# CẤU HÌNH LIGHTGBM (model_type: "lightgbm")
+# ----------------------------------------------------------
+lightgbm:
+  # Sequence length riêng cho tree models (nên nhỏ để tránh bùng nổ chiều)
+  # Input thực tế = sequence_length_tree * num_features
+  sequence_length_tree: 50
+
+  # Số cây boosting
+  n_estimators: 500
+
+  # Tốc độ học (thường 0.01 - 0.1)
+  learning_rate: 0.05
+
+  # Độ sâu tối đa (dùng -1 để không giới hạn, kiểm soát qua num_leaves)
+  max_depth: 6
+
+  # Số lá tối đa (tăng = mô hình phức tạp hơn, dễ overfit hơn)
+  num_leaves: 63
+
+  # Số mẫu tối thiểu tại lá (tăng để giảm overfit)
+  min_child_samples: 20
+
+  # Tỷ lệ lấy mẫu ngẫu nhiên theo hàng (bagging)
+  subsample: 0.8
+
+  # Tỷ lệ lấy mẫu ngẫu nhiên theo cột
+  colsample_bytree: 0.8
+
+  # Số CPU cores dùng để train (-1 = dùng tất cả)
+  n_jobs: -1
+
+# ----------------------------------------------------------
+# CẤU HÌNH XGBOOST (model_type: "xgboost")
+# ----------------------------------------------------------
+xgboost:
+  # Sequence length riêng cho tree models
+  sequence_length_tree: 50
+
+  # Số cây boosting
+  n_estimators: 500
+
+  # Tốc độ học
+  learning_rate: 0.05
+
+  # Độ sâu tối đa
+  max_depth: 6
+
+  # Tỷ lệ lấy mẫu theo hàng
+  subsample: 0.8
+
+  # Tỷ lệ lấy mẫu theo cột
+  colsample_bytree: 0.8
+
+  # Ngưỡng tách nút (giảm overfitting)
+  gamma: 0.1
+
+  # L1 regularization
+  reg_alpha: 0.1
+
+  # L2 regularization
+  reg_lambda: 1.0
+
+  # Thuật toán xây cây: "hist" (nhanh hơn) hoặc "gpu_hist" (nếu có GPU)
+  tree_method: "hist"
+
+  # Số CPU cores (-1 = tất cả)
+  n_jobs: -1
+
+# ----------------------------------------------------------
+# CẤU HÌNH CATBOOST (model_type: "catboost")
+# ----------------------------------------------------------
+catboost:
+  # Sequence length riêng cho tree models
+  sequence_length_tree: 50
+
+  # Số vòng lặp boosting (tương đương n_estimators)
+  iterations: 500
+
+  # Tốc độ học
+  learning_rate: 0.05
+
+  # Độ sâu cây (CatBoost dùng cây cân bằng, depth thường 4-10)
+  depth: 6
+
+  # L2 regularization tại lá
+  l2_leaf_reg: 3.0
+
+  # Số bins để quantize feature liên tục
+  border_count: 128
+
+  # Thiết bị tính toán: "CPU" hoặc "GPU"
+  task_type: "CPU"
 
 # ----------------------------------------------------------
 # CẤU HÌNH CHI TIẾT TỪNG CHIẾN LƯỢC HUẤN LUYỆN

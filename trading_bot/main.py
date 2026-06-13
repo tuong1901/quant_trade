@@ -289,13 +289,21 @@ def main(args: argparse.Namespace) -> None:
     logger.info("\n>>> BƯỚC 1: Đọc file cấu hình YAML...")
     cfg = load_config(args.config)
 
-    # Ghi đè strategy nếu truyền từ command line
+    # Ghi de model_type neu truyen tu command line
+    if args.model:
+        cfg['model_type'] = args.model
+        logger.info(f"  Override model_type tu CLI: '{args.model}'")
+
+    model_type = cfg.get('model_type', 'tcn_lstm')
+    logger.info(f"  Kien truc model: {model_type}")
+
+    # Ghi de strategy neu truyen tu command line
     if args.strategy:
         cfg['training_strategy'] = args.strategy
-        logger.info(f"  Override strategy từ CLI: '{args.strategy}'")
+        logger.info(f"  Override strategy tu CLI: '{args.strategy}'")
 
     strategy = cfg['training_strategy']
-    logger.info(f"  Chiến lược huấn luyện: {strategy}")
+    logger.info(f"  Chien luoc huan luyen: {strategy}")
 
     # Ghi đè file dữ liệu nếu truyền từ CLI
     if args.data:
@@ -431,11 +439,19 @@ Ví dụ:
     )
 
     parser.add_argument(
+        '--model',
+        type=str,
+        choices=['tcn_lstm', 'lstm', 'tft', 'lightgbm', 'xgboost', 'catboost'],
+        default=None,
+        help='Ghi de model_type tu command line (tcn_lstm/lstm/tft/lightgbm/xgboost/catboost)'
+    )
+
+    parser.add_argument(
         '--strategy',
         type=str,
         choices=['expanding', 'fine_tune', 'ensemble_multi_regime', 'incremental', 'full_train'],
         default=None,
-        help='Ghi đè chiến lược huấn luyện từ command line'
+        help='Ghi de chien luoc huan luyen tu command line'
     )
 
     parser.add_argument(

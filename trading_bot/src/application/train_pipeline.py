@@ -5,7 +5,14 @@ MỤC ĐÍCH: Bộ não điều khiển toàn bộ pipeline huấn luyện Multi
 =============================================================
 
 CLASS TrainPipeline:
-    - Đọc training_strategy từ config
+    - Đọc training_strategy và model_type từ config
+    - Hỗ trợ 6 kiến trúc model:
+        1. "tcn_lstm"  - TCN + LSTM (Deep Learning)
+        2. "lstm"      - Standalone LSTM (Deep Learning)
+        3. "tft"       - Temporal Fusion Transformer (Deep Learning)
+        4. "lightgbm"  - LightGBM (Tree-based)
+        5. "xgboost"   - XGBoost (Tree-based)
+        6. "catboost"  - CatBoost (Tree-based)
     - Thực thi 1 trong 5 chế độ huấn luyện:
         1. "expanding"             - Cửa sổ mở rộng cuốn chiếu
         2. "fine_tune"             - Học kế thừa / thích ứng ngắn hạn
@@ -15,9 +22,8 @@ CLASS TrainPipeline:
     - Hỗ trợ Multi-Task Learning (MTL) với 2 outputs:
         - Direction (Classification)
         - Barrier (Regression: alpha_up, alpha_down)
-    - Sử dụng MultiTaskTradingLoss (Focal + Penalty + Huber Loss)
-    - Đánh giá bằng Precision, Recall, F1, Confusion Matrix cho Direction
-      và MAE (Mean Absolute Error) cho Barrier predictions.
+    - Sử dụng MultiTaskTradingLoss (Focal + Penalty + Huber Loss) cho DL models
+    - Đánh giá bằng Precision, Recall, F1, Confusion Matrix, Sharpe Ratio
 """
 
 import logging
@@ -33,7 +39,9 @@ from typing import Dict, List, Tuple
 from sklearn.metrics import classification_report, confusion_matrix, mean_absolute_error
 
 from src.domain.models.tcn_lstm import MultiTaskTCNLSTM, build_model_from_config
+from src.domain.models.model_factory import build_model, is_deep_learning_model, is_tree_model, get_model_type
 from src.domain.models.loss import MultiTaskTradingLoss
+from src.domain.models.tree_models import prepare_flat_features
 from src.infrastructure.dataset import (
     TradingDataset, MonthlyDataSplitter, create_dataloader
 )
@@ -57,10 +65,20 @@ class TrainPipeline:
         self.feature_columns = feature_columns
         self.num_features = len(feature_columns)
         self.device = device
+        self.model_type = get_model_type(cfg)
+        self.is_deep = is_deep_learning_model(cfg)
+        self.is_tree = is_tree_model(cfg)
 
         self.sequence_length = cfg['data']['sequence_length']
         self.base_train_months = cfg['data']['base_train_months']
         self.strategy = cfg['training_strategy']
+
+        # Sequence length riêng cho tree models (flatten vector nhỏ hơn)
+        if self.is_tree:
+            tree_cfg_key = self.model_type
+            self.seq_len_tree = cfg.get(tree_cfg_key, {}).get('sequence_length_tree', 50)
+        else:
+            self.seq_len_tree = self.sequence_length
 
         checkpoint_dir = cfg.get('ensemble', {}).get('checkpoint_dir', 'checkpoints')
         self.checkpoint_dir = os.path.abspath(checkpoint_dir)
@@ -75,7 +93,7 @@ class TrainPipeline:
 
         self.results: List[Dict] = []
         logger.info(
-            f"TrainPipeline khởi tạo: strategy='{self.strategy}', "
+            f"TrainPipeline khởi tạo: model='{self.model_type}', strategy='{self.strategy}', "
             f"num_features={self.num_features}, device={device}"
         )
 
@@ -84,10 +102,13 @@ class TrainPipeline:
     # ================================================================ #
     def run(self) -> List[Dict]:
         logger.info("=" * 60)
-        logger.info(f"KÍCH HOẠT CHIẾN LƯỢC MULTI-TASK: '{self.strategy.upper()}'")
+        logger.info(f"KÍCH HOẠT CHIẾN LƯỢC MULTI-TASK: '{self.strategy.upper()}' | MODEL: '{self.model_type.upper()}'")
         logger.info("=" * 60)
 
-        if self.strategy == "expanding":
+        # Tree-based models chỉ hỗ trợ full_train (fit một lần trên toàn bộ dữ liệu)
+        if self.is_tree:
+            self.results = self._run_tree_full_train()
+        elif self.strategy == "expanding":
             self.results = self._run_expanding()
         elif self.strategy == "fine_tune":
             self.results = self._run_fine_tune()
@@ -104,6 +125,71 @@ class TrainPipeline:
         logger.info(f"Hoàn tất xử lý pipeline!")
         logger.info("=" * 60)
         return self.results
+
+    # ================================================================ #
+    #  TREE-BASED MODEL PIPELINE (fit/predict API)                       #
+    # ================================================================ #
+    def _run_tree_full_train(self) -> List[Dict]:
+        """
+        Huấn luyện tree-based model (LightGBM/XGBoost/CatBoost) trên toàn bộ dữ liệu.
+        Chia theo thời gian: train/val = (1 - val_ratio) / val_ratio
+        """
+        cfg_full = self.cfg.get('full_train', {})
+        val_ratio = cfg_full.get('val_ratio', 0.15)
+
+        logger.info(f"[{self.model_type.upper()}] Chuẩn bị dữ liệu flat (seq={self.seq_len_tree})...")
+
+        total_len = len(self.df)
+        val_size = int(total_len * val_ratio)
+        train_size = total_len - val_size
+
+        df_train = self.df.iloc[:train_size].copy()
+        df_val   = self.df.iloc[train_size:].copy()
+
+        # Chuẩn bị flat features
+        X_train, y_dir_train, y_bar_train = prepare_flat_features(
+            df_train, self.feature_columns, self.seq_len_tree
+        )
+        X_val, y_dir_val, y_bar_val = prepare_flat_features(
+            df_val, self.feature_columns, self.seq_len_tree
+        )
+
+        if len(X_train) == 0 or len(X_val) == 0:
+            logger.warning("Dữ liệu rỗng sau khi tạo flat features!")
+            return []
+
+        logger.info(f"  Train: {len(X_train)} samples | Val: {len(X_val)} samples")
+        logger.info(f"  Feature dim: {X_train.shape[1]}")
+
+        # Khởi tạo và huấn luyện model
+        model = build_model(self.cfg, self.num_features)
+        model.fit(X_train, y_dir_train, y_bar_train)
+
+        # Dự đoán trên Val
+        dir_preds, bar_preds = model.predict(X_val)
+
+        # Lưu model
+        ckpt_path = os.path.join(self.checkpoint_dir, f"{self.model_type}_full_train.pkl")
+        model.save(ckpt_path)
+
+        # Đánh giá
+        self._log_metrics(
+            predictions=dir_preds.tolist(),
+            true_labels=y_dir_val.tolist(),
+            pred_barriers=bar_preds.tolist(),
+            true_barriers=y_bar_val.tolist(),
+            df_test=df_val,
+        )
+
+        return [{
+            'period': 'Full_Dataset_Val',
+            'strategy': f'{self.model_type}_full_train',
+            'predictions': dir_preds.tolist(),
+            'labels': y_dir_val.tolist(),
+            'pred_barriers': bar_preds.tolist(),
+            'true_barriers': y_bar_val.tolist(),
+            'checkpoint': ckpt_path,
+        }]
 
     # ================================================================ #
     #  CHẾ ĐỘ 5: FULL TRAIN (ALL-IN-ONE WITH EARLY STOPPING)         #
@@ -141,7 +227,7 @@ class TrainPipeline:
             shuffle=False, num_workers=self.cfg['system']['num_workers']
         )
 
-        model = build_model_from_config(self.cfg, self.num_features).to(self.device)
+        model = build_model(self.cfg, self.num_features).to(self.device)
         model = self._train_model_with_validation(
             model=model, train_loader=train_loader, val_loader=val_loader,
             class_weights=class_weights, lr=lr, epochs=epochs, patience=patience
@@ -150,7 +236,7 @@ class TrainPipeline:
         # Dự đoán trên tập Validation để lấy Metrics
         predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_val)
 
-        ckpt_path = os.path.join(self.checkpoint_dir, "full_train_best.pt")
+        ckpt_path = os.path.join(self.checkpoint_dir, f"{self.model_type}_full_train_best.pt")
         torch.save(model.state_dict(), ckpt_path)
         logger.info(f"Đã lưu mô hình tốt nhất: {ckpt_path}")
 
@@ -188,7 +274,7 @@ class TrainPipeline:
             shuffle=True, num_workers=self.cfg['system']['num_workers']
         )
 
-        model = build_model_from_config(self.cfg, self.num_features).to(self.device)
+        model = build_model(self.cfg, self.num_features).to(self.device)
         model = self._train_model(
             model=model, train_loader=base_loader, class_weights=class_weights,
             lr=self.cfg['expanding']['lr'], epochs=self.cfg['expanding']['epochs'],
@@ -262,7 +348,7 @@ class TrainPipeline:
             train_loader, class_weights = create_dataloader(
                 df_train, self.feature_columns, self.sequence_length, exp_cfg['batch_size'], True, self.cfg['system']['num_workers']
             )
-            model = build_model_from_config(self.cfg, self.num_features).to(self.device)
+            model = build_model(self.cfg, self.num_features).to(self.device)
             model = self._train_model(model, train_loader, class_weights, exp_cfg['lr'], exp_cfg['epochs'], str(period))
             predictions, true_labels, pred_barriers, true_barriers = self._predict(model, df_test)
             results.append({
@@ -288,7 +374,7 @@ class TrainPipeline:
         base_loader, base_weights = create_dataloader(
             df_base, self.feature_columns, self.sequence_length, ft_cfg['batch_size'], True, self.cfg['system']['num_workers']
         )
-        base_model = build_model_from_config(self.cfg, self.num_features).to(self.device)
+        base_model = build_model(self.cfg, self.num_features).to(self.device)
         base_model = self._train_model(base_model, base_loader, base_weights, ft_cfg['lr_base'], ft_cfg['epochs_base'], "BASE")
         prev_model_state = copy.deepcopy(base_model.state_dict())
 
@@ -300,7 +386,7 @@ class TrainPipeline:
             if len(df_test) == 0:
                 continue
             
-            model = build_model_from_config(self.cfg, self.num_features).to(self.device)
+            model = build_model(self.cfg, self.num_features).to(self.device)
             model.load_state_dict(prev_model_state)
             
             ft_loader, ft_weights = create_dataloader(
@@ -538,86 +624,84 @@ class TrainPipeline:
                 pred_barriers.extend(pred_bar.tolist())
                 true_barriers.extend(batch_y_bar.numpy().tolist())
 
-        # =======================================================
-        # BỔ SUNG ĐÁNH GIÁ CHUẨN TRADE (PRECISION, RECALL, F1)
-        # =======================================================
-        target_names = ['Hold (0)', 'Buy/Đáy (1)', 'Sell/Đỉnh (2)']
+        self._log_metrics(predictions, true_labels, pred_barriers, true_barriers, df_test)
+        return predictions, true_labels, pred_barriers, true_barriers
+
+    # ================================================================ #
+    #  PHƯƠNG THỨC HỖ TRỢ: In báo cáo đánh giá thống nhất              #
+    # ================================================================ #
+    def _log_metrics(
+        self,
+        predictions: list,
+        true_labels: list,
+        pred_barriers: list,
+        true_barriers: list,
+        df_test: pd.DataFrame,
+    ) -> None:
+        """
+        In báo cáo đánh giá thống nhất cho mọi loại model.
+        Gồm: Direction metrics (F1, Precision, Recall, CM) +
+             Barrier metrics (MAE) + Trading metrics (Sharpe, Win Rate).
+        """
+        target_names = ['Hold (0)', 'Buy/Day (1)', 'Sell/Dinh (2)']
+
+        # Direction metrics
         try:
             report = classification_report(
                 true_labels, predictions, target_names=target_names, zero_division=0
             )
             cm = confusion_matrix(true_labels, predictions)
-            
-            logger.info("\n=== BÁO CÁO KẾT QUẢ DỰ ĐOÁN ĐẢO CHIỀU (DIRECTION METRICS) ===")
+            logger.info("\n=== BAO CAO KET QUA DU DOAN DAO CHIEU (DIRECTION METRICS) ===")
             logger.info(f"\n{report}")
             logger.info("Confusion Matrix:")
             logger.info(f"\n{cm}")
-            
             if cm.shape == (3, 3):
-                missed_buys = cm[1][0]
-                missed_sells = cm[2][0]
-                logger.info(f"    -> Đã bỏ lỡ {missed_buys} tín hiệu BUY (False Negative).")
-                logger.info(f"    -> Đã bỏ lỡ {missed_sells} tín hiệu SELL (False Negative).")
+                logger.info(f"    -> Da bo lo {cm[1][0]} tin hieu BUY (False Negative).")
+                logger.info(f"    -> Da bo lo {cm[2][0]} tin hieu SELL (False Negative).")
         except Exception as e:
-            logger.warning(f"Không thể tạo báo cáo đánh giá phân loại: {e}")
+            logger.warning(f"Khong the tao bao cao phan loai: {e}")
 
-        # =======================================================
-        # ĐÁNH GIÁ BARRIER HEAD (MAE CHO TP/SL)
-        # =======================================================
+        # Barrier metrics
         try:
-            true_arr = np.array(true_barriers)
-            pred_arr = np.array(pred_barriers)
-            
-            mae_up = mean_absolute_error(true_arr[:, 0], pred_arr[:, 0])
-            mae_down = mean_absolute_error(true_arr[:, 1], pred_arr[:, 1])
-            
-            logger.info("\n=== BÁO CÁO KẾT QUẢ DỰ ĐOÁN RÀO CẢN ĐỘNG (BARRIER REGRESSION METRICS) ===")
-            logger.info(f"MAE Take Profit (alpha_up):   {mae_up * 100:.4f}%")
-            logger.info(f"MAE Stop Loss (alpha_down):   {mae_down * 100:.4f}%")
-            logger.info(f"Giá trị Target TP trung bình:  {true_arr[:, 0].mean() * 100:.4f}%")
-            logger.info(f"Giá trị Pred TP trung bình:    {pred_arr[:, 0].mean() * 100:.4f}%")
-            logger.info(f"Giá trị Target SL trung bình:  {true_arr[:, 1].mean() * 100:.4f}%")
-            logger.info(f"Giá trị Pred SL trung bình:    {pred_arr[:, 1].mean() * 100:.4f}%")
+            if len(pred_barriers) > 0 and len(true_barriers) > 0:
+                true_arr = np.array(true_barriers)
+                pred_arr = np.array(pred_barriers)
+                mae_up   = mean_absolute_error(true_arr[:, 0], pred_arr[:, 0])
+                mae_down = mean_absolute_error(true_arr[:, 1], pred_arr[:, 1])
+                logger.info("\n=== BAO CAO RAN CAN DONG (BARRIER REGRESSION METRICS) ===")
+                logger.info(f"MAE Take Profit (alpha_up):   {mae_up * 100:.4f}%")
+                logger.info(f"MAE Stop Loss (alpha_down):   {mae_down * 100:.4f}%")
+                logger.info(f"Target TP mean: {true_arr[:, 0].mean() * 100:.4f}% | Pred TP mean: {pred_arr[:, 0].mean() * 100:.4f}%")
+                logger.info(f"Target SL mean: {true_arr[:, 1].mean() * 100:.4f}% | Pred SL mean: {pred_arr[:, 1].mean() * 100:.4f}%")
         except Exception as e:
-            logger.warning(f"Không thể tạo báo cáo đánh giá rào cản: {e}")
+            logger.warning(f"Khong the tinh MAE barrier: {e}")
 
-        # =======================================================
-        # ĐÁNH GIÁ HIỆU QUẢ GIAO DỊCH (TRADING METRICS: Sharpe, Return)
-        # =======================================================
+        # Trading metrics (Sharpe, Win Rate, Cum Return)
         try:
-            if 'log_return' in df_test.columns:
-                # Tính returns thực tế (cần offset vì dự đoán nến t là cho nến t+1)
-                # Đơn giản hóa: Giả sử Long = +1 return, Short = -1 return
+            if 'log_return' in df_test.columns and len(predictions) > 0:
                 future_returns = df_test['log_return'].shift(-1).fillna(0).values
-                # Padding cho predictions nếu len không khớp do batch/sequence
-                # Thực tế len(predictions) == len(df_test) - seq_len
                 pad_len = len(df_test) - len(predictions)
-                valid_returns = future_returns[pad_len:]
-                
-                strategy_returns = []
-                for pred, ret in zip(predictions, valid_returns):
-                    if pred == 1:
-                        strategy_returns.append(ret)
-                    elif pred == 2:
-                        strategy_returns.append(-ret)
-                    else:
-                        strategy_returns.append(0.0)
-                
-                strategy_returns = np.array(strategy_returns)
-                cum_return = np.exp(np.sum(strategy_returns)) - 1
-                
-                # Sharpe Ratio hàng năm (Giả định khung 15m -> 4*24*365 = 35040 nến/năm)
-                mean_ret = np.mean(strategy_returns)
-                std_ret = np.std(strategy_returns)
-                sharpe = (mean_ret / std_ret * np.sqrt(35040)) if std_ret > 0 else 0
-                
-                win_rate = np.sum(strategy_returns > 0) / (np.sum(strategy_returns != 0) + 1e-8)
+                valid_returns = future_returns[pad_len:] if pad_len >= 0 else future_returns
 
-                logger.info("\n=== BÁO CÁO HIỆU QUẢ GIAO DỊCH (TRADING METRICS) ===")
-                logger.info(f"Tỷ suất lợi nhuận tích lũy (Cum Return): {cum_return * 100:.2f}%")
-                logger.info(f"Tỷ lệ thắng (Win Rate / Actionable):     {win_rate * 100:.2f}%")
-                logger.info(f"Sharpe Ratio (Annualized):             {sharpe:.4f}")
+                strategy_returns = np.array([
+                    ret if pred == 1 else (-ret if pred == 2 else 0.0)
+                    for pred, ret in zip(predictions, valid_returns)
+                ])
+
+                cum_return = np.exp(np.sum(strategy_returns)) - 1
+                mean_ret = np.mean(strategy_returns)
+                std_ret  = np.std(strategy_returns)
+                # Sharpe Ratio nam hoa (gia su 15m -> 35040 nen/nam)
+                sharpe   = (mean_ret / std_ret * np.sqrt(35040)) if std_ret > 0 else 0
+                n_action = np.sum(strategy_returns != 0)
+                win_rate = np.sum(strategy_returns > 0) / (n_action + 1e-8)
+
+                logger.info("\n=== BAO CAO HIEU QUA GIAO DICH (TRADING METRICS) ===")
+                logger.info(f"Cum Return (Tich luy):    {cum_return * 100:.2f}%")
+                logger.info(f"Win Rate (Actionable):    {win_rate * 100:.2f}%")
+                logger.info(f"Sharpe Ratio (Annualized):{sharpe:.4f}")
+                logger.info(f"So lenh action:           {int(n_action)} / {len(predictions)}")
         except Exception as e:
-            logger.warning(f"Không thể tính toán các chỉ số Trading Metrics: {e}")
+            logger.warning(f"Khong the tinh Trading Metrics: {e}")
 
         return predictions, true_labels, pred_barriers, true_barriers
