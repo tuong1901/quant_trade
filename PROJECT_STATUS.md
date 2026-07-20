@@ -23,4 +23,4 @@ Tài liệu này phản ánh trạng thái hiện tại của quá trình phát 
 * **Tốc độ huấn luyện SVM**: SVM có độ phức tạp tính toán phi tuyến tính theo số lượng mẫu ($O(N^2 \sim N^3)$). Việc huấn luyện SVM trên toàn bộ dữ liệu lịch sử BTC 15m (hàng trăm ngàn dòng) có thể cực kỳ chậm và tốn tài nguyên. Khuyến nghị giảm kích thước dữ liệu huấn luyện hoặc chỉ sử dụng SVM cho chế độ `fine_tune` trên dữ liệu ngắn hạn gần nhất.
 
 ## Nhật ký thay đổi gần đây (Recent Changes)
-* **20/07/2026**: Thêm lớp `SVMModel` vào `tree_models.py`, cập nhật `model_factory.py`, cấu hình YAML và CLI `main.py` để hỗ trợ tích hợp SVM. Chạy kiểm thử thành công.
+* **20/07/2026**: Thêm lớp `SVMModel` vào `tree_models.py`, cập nhật `model_factory.py`, cấu hình YAML và CLI `main.py` để hỗ trợ tích hợp SVM. Chạy kiểm thử thành công và cập nhật đầy đủ các tài liệu hướng dẫn kỹ thuật (tệp README.md).

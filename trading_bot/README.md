@@ -23,6 +23,19 @@ Input [B, T=1000, num_features]
 └─────────────────┘    └─────────────────────┘
 ```
 
+## 🤖 Các mô hình hỗ trợ
+
+Hệ thống hỗ trợ 7 loại kiến trúc mô hình học máy:
+1. **Deep Learning** (Yêu cầu GPU/CPU, học theo sequence):
+   - `tcn_lstm`: Kết hợp TCN (Temporal Convolutional Network) và LSTM (Mặc định).
+   - `lstm`: Mô hình LSTM tuần tự thuần túy.
+   - `tft`: Mô hình Temporal Fusion Transformer (attention-based).
+2. **Machine Learning cổ điển / Tree-based** (Học trên flat features):
+   - `lightgbm`: Học máy dạng cây quyết định LightGBM.
+   - `xgboost`: Học máy dạng cây quyết định XGBoost.
+   - `catboost`: Học máy dạng cây quyết định CatBoost.
+   - `svm`: Thuật toán Support Vector Machine (SVC & SVR).
+
 ## 📂 Cấu trúc thư mục
 
 ```
@@ -56,11 +69,12 @@ trading_bot/
 
 ```bash
 cd trading_bot
-python main.py                                   # Mặc định: full_train
+python main.py                                   # Mặc định: model_type="svm", strategy="full_train"
+python main.py --model tcn_lstm                  # Thay đổi model huấn luyện
+python main.py --model svm --strategy full_train  # Huấn luyện SVM full_train
 python main.py --strategy expanding               # Chọn chiến lược khác
 python main.py --strategy fine_tune
 python main.py --strategy incremental
-python main.py --strategy full_train
 python main.py --strategy ensemble_multi_regime
 ```
 

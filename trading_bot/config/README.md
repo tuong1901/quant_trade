@@ -25,6 +25,7 @@ Chứa file cấu hình YAML duy nhất cho toàn bộ hệ thống. Mọi tham 
 | `full_train.*` | Tham số Chế độ 5 (Early Stopping) | `train_pipeline.py` |
 | `fine_tune.*` | Tham số Chế độ 2 (Fine-tuning) | `train_pipeline.py` |
 | `ensemble.*` | Tham số Chế độ 3 (Ensemble voting) | `train_pipeline.py` |
+| `svm.*` | Tham số SVM (sequence_length_tree, C, kernel, gamma, epsilon, probability) | `tree_models.py`, `model_factory.py` |
 | `labeling.*` | Order cho local extrema labeling | `calculator.py` |
 | `system.*` | Device, random_seed, num_workers, verbose | `main.py` |
 

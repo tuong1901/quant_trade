@@ -6,13 +6,14 @@ MỤC ĐÍCH: Bộ não điều khiển toàn bộ pipeline huấn luyện Multi
 
 CLASS TrainPipeline:
     - Đọc training_strategy và model_type từ config
-    - Hỗ trợ 6 kiến trúc model:
+    - Hỗ trợ 7 kiến trúc model:
         1. "tcn_lstm"  - TCN + LSTM (Deep Learning)
         2. "lstm"      - Standalone LSTM (Deep Learning)
         3. "tft"       - Temporal Fusion Transformer (Deep Learning)
         4. "lightgbm"  - LightGBM (Tree-based)
         5. "xgboost"   - XGBoost (Tree-based)
         6. "catboost"  - CatBoost (Tree-based)
+        7. "svm"       - Support Vector Machine (Classical ML)
     - Thực thi 1 trong 5 chế độ huấn luyện:
         1. "expanding"             - Cửa sổ mở rộng cuốn chiếu
         2. "fine_tune"             - Học kế thừa / thích ứng ngắn hạn
