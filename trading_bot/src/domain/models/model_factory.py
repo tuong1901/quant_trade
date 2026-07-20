@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 # Danh sách model deep learning (cần DataLoader, GPU, backward pass)
 DEEP_LEARNING_MODELS = {"tcn_lstm", "lstm", "tft"}
 
-# Danh sách model tree-based (fit/predict API, không cần GPU)
-TREE_MODELS = {"lightgbm", "xgboost", "catboost"}
+# Danh sách model tree-based/cổ điển (fit/predict API, không cần GPU)
+TREE_MODELS = {"lightgbm", "xgboost", "catboost", "svm"}
 
 
 def get_model_type(cfg: dict) -> str:
@@ -42,7 +42,7 @@ def is_deep_learning_model(cfg: dict) -> bool:
 
 
 def is_tree_model(cfg: dict) -> bool:
-    """Kiểm tra xem model được chọn có phải Tree-based không."""
+    """Kiểm tra xem model được chọn có phải Tree-based/cổ điển không."""
     return get_model_type(cfg) in TREE_MODELS
 
 
@@ -56,7 +56,7 @@ def build_model(cfg: dict, num_features: int):
 
     Trả về:
         - Deep Learning: nn.Module object (PyTorch)
-        - Tree-based:    BaseTreeModel object (sklearn-like API)
+        - Tree-based/SVM: BaseTreeModel object (sklearn-like API)
     """
     model_type = get_model_type(cfg)
     logger.info(f"ModelFactory: tạo model '{model_type}' với {num_features} features")
@@ -84,6 +84,10 @@ def build_model(cfg: dict, num_features: int):
     elif model_type == 'catboost':
         from src.domain.models.tree_models import CatBoostModel
         return CatBoostModel(cfg)
+
+    elif model_type == 'svm':
+        from src.domain.models.tree_models import SVMModel
+        return SVMModel(cfg)
 
     else:
         valid = list(DEEP_LEARNING_MODELS | TREE_MODELS)

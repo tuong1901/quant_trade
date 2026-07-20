@@ -20,7 +20,7 @@
 #   "lightgbm"  - LightGBM (nhanh, ít bộ nhớ, tốt cho tabular)
 #   "xgboost"   - XGBoost (robust, phổ biến)
 #   "catboost"  - CatBoost (xử lý tốt categorical, ít cần tuning)
-model_type: "tcn_lstm"
+model_type: "svm"
 
 # Chiến lược huấn luyện:
 #   "expanding"              - Cửa sổ mở rộng cuốn chiếu (Cách 1)
@@ -276,6 +276,28 @@ catboost:
 
   # Thiết bị tính toán: "CPU" hoặc "GPU"
   task_type: "CPU"
+
+# ----------------------------------------------------------
+# CẤU HÌNH SVM (model_type: "svm")
+# ----------------------------------------------------------
+svm:
+  # Sequence length riêng cho SVM (tương tự Tree models để tránh bùng nổ số chiều)
+  sequence_length_tree: 50
+
+  # Tham số phạt C cho SVC và SVR
+  C: 1.0
+
+  # Kernel sử dụng: "rbf" | "linear" | "poly" | "sigmoid"
+  kernel: "rbf"
+
+  # Hệ số gamma cho RBF/Poly/Sigmoid
+  gamma: "scale"
+
+  # Epsilon cho SVR (Barrier regression)
+  epsilon: 0.1
+
+  # Bật dự đoán xác suất cho Classifier (bắt buộc để tính confidence score)
+  probability: true
 
 # ----------------------------------------------------------
 # CẤU HÌNH CHI TIẾT TỪNG CHIẾN LƯỢC HUẤN LUYỆN

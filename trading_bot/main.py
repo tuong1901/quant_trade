@@ -441,9 +441,9 @@ Ví dụ:
     parser.add_argument(
         '--model',
         type=str,
-        choices=['tcn_lstm', 'lstm', 'tft', 'lightgbm', 'xgboost', 'catboost'],
+        choices=['tcn_lstm', 'lstm', 'tft', 'lightgbm', 'xgboost', 'catboost', 'svm'],
         default=None,
-        help='Ghi de model_type tu command line (tcn_lstm/lstm/tft/lightgbm/xgboost/catboost)'
+        help='Ghi de model_type tu command line (tcn_lstm/lstm/tft/lightgbm/xgboost/catboost/svm)'
     )
 
     parser.add_argument(

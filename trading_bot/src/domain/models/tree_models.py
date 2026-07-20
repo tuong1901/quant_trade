@@ -289,6 +289,64 @@ class CatBoostModel(BaseTreeModel):
 
 
 # ------------------------------------------------------------------ #
+#  SVM MODEL                                                            #
+# ------------------------------------------------------------------ #
+
+class SVMModel(BaseTreeModel):
+    """
+    Wrapper cho SVM (Support Vector Machine) với Multi-Task (Direction + Barrier).
+
+    Cấu hình từ config['svm']:
+        C             : tham số phạt
+        kernel        : kernel ('rbf', 'linear', 'poly', 'sigmoid')
+        gamma         : hệ số gamma ('scale', 'auto' hoặc float)
+        epsilon       : epsilon-tube cho SVR
+        probability   : có tính xác suất cho classifier không (bắt buộc True)
+    """
+
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        self.model_name = "SVM"
+        self._build_models()
+
+    def _build_models(self):
+        try:
+            from sklearn.svm import SVC, SVR
+        except ImportError:
+            raise ImportError(
+                "scikit-learn chưa được cài. Chạy: pip install scikit-learn"
+            )
+        svm_cfg = self.cfg.get('svm', {})
+        C = svm_cfg.get('C', 1.0)
+        kernel = svm_cfg.get('kernel', 'rbf')
+        gamma = svm_cfg.get('gamma', 'scale')
+        probability = svm_cfg.get('probability', True)
+        epsilon = svm_cfg.get('epsilon', 0.1)
+
+        self.direction_clf = SVC(
+            C=C,
+            kernel=kernel,
+            gamma=gamma,
+            probability=probability,
+            class_weight='balanced',
+            random_state=42
+        )
+        self.barrier_up_reg = SVR(
+            C=C,
+            kernel=kernel,
+            gamma=gamma,
+            epsilon=epsilon
+        )
+        self.barrier_down_reg = SVR(
+            C=C,
+            kernel=kernel,
+            gamma=gamma,
+            epsilon=epsilon
+        )
+        logger.info(f"SVM khởi tạo: C={C}, kernel={kernel}, probability={probability}")
+
+
+# ------------------------------------------------------------------ #
 #  HELPER: Chuẩn bị dữ liệu dạng 2D cho Tree Models                   #
 # ------------------------------------------------------------------ #
 
